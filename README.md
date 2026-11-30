@@ -2,6 +2,8 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-0B57D0.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-146C2E.svg)](https://nodejs.org/)
+[![Authors](https://img.shields.io/badge/Authors-Gemini_%26_Claude-4285F4.svg)](https://github.com/Alton-90/fudan-xk-automation-research)
+[![GitHub Stars](https://img.shields.io/github/stars/Alton-90/fudan-xk-automation-research?style=flat&color=FBBC04)](https://github.com/Alton-90/fudan-xk-automation-research/stargazers)
 
 > [!IMPORTANT]
 > **学术与工程技术研究声明（Research & Educational Purpose Only）**  
@@ -62,14 +64,26 @@ npm test
 
 ---
 
-## 开源协议与致谢（License & Attribution）
+## 作者与开源致谢（Authors, License & Attribution）
 
-本项目基于 [**GNU Affero General Public License v3.0 (AGPL-3.0)**](./LICENSE) 协议开源。
-
+- **重构与维护作者（Authors）**：**Alton-90**, **Gemini** & **Claude**
+- **开源协议**：本项目基于 [**GNU Affero General Public License v3.0 (AGPL-3.0)**](./LICENSE) 协议开源。
 - **上游项目致谢**：本项目衍生自开源仓库 [LinearSakana/fudan-xk-automation](https://github.com/LinearSakana/fudan-xk-automation)（Licensed under GNU AGPL v3.0），特此感谢原作者的基础架构设计。
 - **本分支主要变更说明（2026）**：
   1. **移除自动验证码模块**：彻底删除原有的远程坐标题库查表与自动滑块请求逻辑（`captcha.js`），重构为纯人工参与的 `ManualCaptchaBridge` 与一票一课优先级互斥状态机。
-  2. **防滥用与安全加固**：新增全局 RPS 节流器、满员礼貌退避抖动、并发与课程数硬上限、HTTP 401/429 熔断器、回环地址强制绑定与严格 Origin 白名单。
+  2. **防滥用与安全加固**：新增分层速率节流器（VIP 锁座零延迟直通）、满员礼貌退避抖动、并发与课程数硬上限、HTTP 401/429 熔断器、回环地址强制绑定与严格 Origin 白名单。
   3. **UI 与交互重设计**：采用 Google Material Design 3 浅色设计语言与全套定制 SVG 矢量图标重构悬浮窗、课表组件与新增的本地 Web 控制台；新增一键启动器（`launcher.js` / `start.bat` / `start.sh`）、Vue 表格行内候选按钮及静态资源本地只读中转。
 
 根据 AGPL-3.0 协议要求，任何基于本仓库修改、分发或通过网络提供服务的衍生版本，均须保留版权与修改声明并以相同 AGPL-3.0 协议公开完整源代码。
+
+---
+
+## Star History
+
+<a href="https://star-history.com/#Alton-90/fudan-xk-automation-research&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Alton-90/fudan-xk-automation-research&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Alton-90/fudan-xk-automation-research&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Alton-90/fudan-xk-automation-research&type=Date" />
+ </picture>
+</a>

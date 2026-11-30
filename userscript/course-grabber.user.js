@@ -3,7 +3,7 @@
 // @namespace    https://github.com/Alton-90/fudan-xk-automation-research
 // @version      0.6.0
 // @description  浏览器状态同步与受控并发调度技术研究示例（内置防滥用限频护栏，图形验证由用户本人手动完成）
-// @author       Alton-90 (Derived from LinearSakana/fudan-xk-automation under AGPL-3.0)
+// @author       Alton-90, Gemini & Claude (Derived from LinearSakana/fudan-xk-automation under AGPL-3.0)
 // @license      AGPL-3.0-only
 // @match        *://xk.fudan.edu.cn/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=fudan.edu.cn
