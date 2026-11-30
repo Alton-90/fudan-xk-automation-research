@@ -18,10 +18,10 @@ const DEFAULT_BASE_URL = 'https://xk.fudan.edu.cn';
 const DEFAULT_CONCURRENCY = 2;
 const MAX_CONCURRENCY = 3;
 const MAX_COURSES = 8;
-const MAX_GLOBAL_RPS = 8;
+const MAX_GLOBAL_RPS = 15;
 const MIN_GLOBAL_INTERVAL_MS = Math.ceil(1000 / MAX_GLOBAL_RPS);
-const POLITE_RETRY_BASE_MS = 850;
-const POLITE_RETRY_JITTER_MS = 350;
+const POLITE_RETRY_BASE_MS = 450;
+const POLITE_RETRY_JITTER_MS = 250;
 const CAPTURE_WINDOW_MS = 1000;
 const WORKER_START_COURSE_WINDOW_MS = 1000;
 const WORKER_START_COURSE_GAP_MIN_MS = 150;
@@ -579,7 +579,9 @@ class Scheduler {
       coursePackAssoc: courseState?.coursePackAssoc ?? null,
     };
 
-    const parsed = await this._apiRequest(job, 'POST', '/api/v1/student/course-select/add-predicate', payload);
+    const parsed = await this._apiRequest(job, 'POST', '/api/v1/student/course-select/add-predicate', payload, {
+      priorityFastLane: false,
+    });
     if (parsed?.result !== 0 || !parsed?.data) return null;
     return parsed.data;
   }
@@ -587,10 +589,10 @@ class Scheduler {
   async _pollPredicatePassed(job, lessonAssoc, predicateData) {
     const path = `/api/v1/student/course-select/predicate-response/${job.studentId}/${predicateData}`;
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const parsed = await this._apiRequest(job, 'GET', path);
+      const parsed = await this._apiRequest(job, 'GET', path, undefined, { priorityFastLane: true });
       const data = parsed?.data;
       if (!data) {
-        await sleep(80, undefined, { signal: job.abortController.signal });
+        await sleep(60, undefined, { signal: job.abortController.signal });
         continue;
       }
       if (data.success !== true) {
@@ -622,7 +624,10 @@ class Scheduler {
       payload.captcha_response = '1';
     }
 
-    const parsed = await this._apiRequest(job, 'POST', '/api/v1/student/course-select/add-request', payload);
+    // Critical seat-locking request bypasses polling throttle for zero-ms submission latency!
+    const parsed = await this._apiRequest(job, 'POST', '/api/v1/student/course-select/add-request', payload, {
+      priorityFastLane: true,
+    });
 
     if (parsed?.result === 0 && parsed?.message === 'requiredCaptcha') {
       return { requiredCaptcha: true, requestId: null };
@@ -635,11 +640,11 @@ class Scheduler {
   async _pollAddDropSuccess(job, addReqData) {
     const path = `/api/v1/student/course-select/add-drop-response/${job.studentId}/${addReqData}`;
     for (let attempt = 0; attempt < 10; attempt += 1) {
-      const parsed = await this._apiRequest(job, 'GET', path);
+      const parsed = await this._apiRequest(job, 'GET', path, undefined, { priorityFastLane: true });
       if (parsed?.data) {
         return Boolean(parsed.data.success);
       }
-      await sleep(250, undefined, { signal: job.abortController.signal });
+      await sleep(200, undefined, { signal: job.abortController.signal });
     }
     return false;
   }
@@ -737,8 +742,10 @@ class Scheduler {
     this._submitLocked = false;
   }
 
-  async _apiRequest(job, method, path, body) {
-    await this._throttleGlobalRequest(job);
+  async _apiRequest(job, method, path, body, options = {}) {
+    if (!options.priorityFastLane) {
+      await this._throttleGlobalRequest(job);
+    }
 
     const url = new URL(path, this.baseUrl).toString();
     const headers = { ...job.headers };

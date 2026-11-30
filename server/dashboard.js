@@ -346,7 +346,7 @@ function renderDashboardHtml() {
     <div class="guide">
       <div class="guide-title">
         <span>使用指南与研究护栏说明</span>
-        <span class="guardrail-pill">防滥用限制：单课并发 ≤ 3 · 全局速率 ≤ 8 RPS · 人工图形验证</span>
+        <span class="guardrail-pill">防滥用限制：单课并发 ≤ 3 · 探路节流 ≤ 15 RPS · 锁座 VIP 零延迟 · 人工验证</span>
       </div>
       <ol>
         <li>确保浏览器已启用 <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener">Tampermonkey</a> 扩展，并在浏览器扩展管理中开启<b>「允许用户脚本」</b>权限。</li>
@@ -366,7 +366,7 @@ function renderDashboardHtml() {
       <div class="stat-card">
         <div class="stat-label">实时速率 (RPS)</div>
         <div id="stat-rps" class="stat-value">0</div>
-        <div class="stat-sub">上限保护 ≤ 8 请求/秒</div>
+        <div class="stat-sub">探路节流 ≤ 15 请求/秒</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">活跃协程数</div>
