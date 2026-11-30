@@ -5,8 +5,8 @@
  * Licensed under GNU AGPL v3.0.
  *
  * Built-in Anti-Abuse Guardrails:
- * 1. Strict per-course concurrency cap (MAX_CONCURRENCY = 3) and course count cap (MAX_COURSES = 8).
- * 2. Global request rate limiter (MAX_GLOBAL_RPS = 8) and polite backoff with jitter on full courses.
+ * 1. Strict per-course concurrency cap (MAX_CONCURRENCY = 3) and course count cap (MAX_COURSES = 15).
+ * 2. Global request rate limiter (MAX_GLOBAL_RPS = 15) and polite backoff with jitter on full courses.
  * 3. Automatic circuit breaker on HTTP 401/403/429 responses.
  * 4. Human-in-the-loop only: zero automated CAPTCHA solving or bypassing.
  */
@@ -94,7 +94,7 @@ class Scheduler {
     await this.stop();
     this._clearFatalError();
 
-    const courses = this._normalizeCourses(payload.courses);
+    const courses = this._normalizeCourses(payload.courses, Boolean(payload.enableVirtualWallet));
     const concurrency = Math.min(
       MAX_CONCURRENCY,
       Math.max(1, Math.trunc(Number(payload.concurrency || DEFAULT_CONCURRENCY))),
@@ -107,6 +107,10 @@ class Scheduler {
           priority,
           scheduleGroupAssoc: course.scheduleGroupAssoc,
           coursePackAssoc: course.coursePackAssoc,
+          substitutedCourseAssoc: course.substitutedCourseAssoc,
+          courseSubstitutePoolAssoc: course.courseSubstitutePoolAssoc,
+          virtualCost: course.virtualCost,
+          packDtos: course.packDtos,
           status: course.isPaused ? 'paused' : 'running',
           success: false,
           markedForRemoval: false,
@@ -245,12 +249,64 @@ class Scheduler {
     return error;
   }
 
-  _normalizeCourses(courses) {
+  /**
+   * 归一化单条选课中间 DTO 中的可选正整数字段
+   */
+  _normalizeOptionalPositiveInt(raw, fallback = undefined) {
+    const num = Number(raw);
+    return Number.isInteger(num) && num > 0 ? num : fallback;
+  }
+
+  /**
+   * 归一化意愿值字段：支持非负整数；未设置时在开启意愿值的轮次默认回退为 0，否则为 null
+   */
+  _normalizeVirtualCost(raw, enableVirtualWallet = false) {
+    if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+      const num = Number(raw);
+      if (Number.isFinite(num) && num >= 0) {
+        return Math.trunc(num);
+      }
+    }
+    return enableVirtualWallet ? 0 : null;
+  }
+
+  /**
+   * 归一化打包课程附加的多教学班 DTO 列表
+   */
+  _normalizePackDtos(rawPackDtos, enableVirtualWallet = false) {
+    if (!Array.isArray(rawPackDtos) || rawPackDtos.length === 0) return null;
+    const normalized = [];
+    const seen = new Set();
+    for (const entry of rawPackDtos) {
+      if (!entry || typeof entry !== 'object') continue;
+      const lessonAssoc = this._normalizeOptionalPositiveInt(entry.lessonAssoc, null);
+      if (!lessonAssoc || seen.has(lessonAssoc)) continue;
+      seen.add(lessonAssoc);
+      const dto = {
+        lessonAssoc,
+        virtualCost: this._normalizeVirtualCost(entry.virtualCost, enableVirtualWallet),
+      };
+      const groupId = this._normalizeOptionalPositiveInt(entry.scheduleGroupAssoc);
+      if (groupId !== undefined) dto.scheduleGroupAssoc = groupId;
+      const subPool = this._normalizeOptionalPositiveInt(entry.courseSubstitutePoolAssoc, null);
+      const subCourse = this._normalizeOptionalPositiveInt(entry.substitutedCourseAssoc, null);
+      if (subPool || subCourse) {
+        dto.courseSubstitutePoolAssoc = subPool;
+        dto.substitutedCourseAssoc = subCourse;
+      }
+      normalized.push(dto);
+      if (normalized.length >= MAX_COURSES) break;
+    }
+    return normalized.length > 0 ? normalized : null;
+  }
+
+  _normalizeCourses(courses, enableVirtualWallet = false) {
     const ids = [];
     const seen = new Set();
 
     for (const item of courses) {
-      const raw = typeof item === 'object' && item !== null ? item.lessonAssoc : item;
+      const isObj = typeof item === 'object' && item !== null;
+      const raw = isObj ? item.lessonAssoc : item;
       const numeric = Number(raw);
       if (!Number.isFinite(numeric)) continue;
 
@@ -259,13 +315,36 @@ class Scheduler {
       if (seen.has(lessonAssoc)) continue;
 
       seen.add(lessonAssoc);
-      const rawGroup = typeof item === 'object' && item !== null ? Number(item.scheduleGroupAssoc) : NaN;
-      const rawPack = typeof item === 'object' && item !== null ? Number(item.coursePackAssoc) : NaN;
+      const scheduleGroupAssoc = isObj
+        ? this._normalizeOptionalPositiveInt(item.scheduleGroupAssoc)
+        : undefined;
+      const coursePackAssoc = isObj
+        ? this._normalizeOptionalPositiveInt(item.coursePackAssoc, null)
+        : null;
+      const substitutedCourseAssoc = isObj
+        ? this._normalizeOptionalPositiveInt(item.substitutedCourseAssoc, null)
+        : null;
+      const courseSubstitutePoolAssoc = isObj
+        ? this._normalizeOptionalPositiveInt(item.courseSubstitutePoolAssoc, null)
+        : null;
+      const virtualCost = isObj
+        ? this._normalizeVirtualCost(item.virtualCost, enableVirtualWallet)
+        : enableVirtualWallet
+          ? 0
+          : null;
+      const packDtos = isObj
+        ? this._normalizePackDtos(item.packDtos, enableVirtualWallet)
+        : null;
+
       ids.push({
         lessonAssoc,
-        scheduleGroupAssoc: Number.isInteger(rawGroup) && rawGroup > 0 ? rawGroup : undefined,
-        coursePackAssoc: Number.isInteger(rawPack) && rawPack > 0 ? rawPack : null,
-        isPaused: Boolean(typeof item === 'object' && item !== null && item.isPaused),
+        scheduleGroupAssoc,
+        coursePackAssoc,
+        substitutedCourseAssoc,
+        courseSubstitutePoolAssoc,
+        virtualCost,
+        packDtos,
+        isPaused: Boolean(isObj && item.isPaused),
       });
 
       if (ids.length >= MAX_COURSES) break;
@@ -566,16 +645,45 @@ class Scheduler {
     }
   }
 
-  async _requestAddPredicate(job, lessonAssoc) {
-    const courseState = job.courseStates.get(lessonAssoc);
-    const dto = { lessonAssoc, virtualCost: 0 };
+  /**
+   * 构造与线上选课前端一致的 requestMiddleDtos 数组（支持上课小组、替代选课、意愿值及打包课程）
+   */
+  _buildRequestMiddleDtos(courseState, lessonAssoc, isPredicate = false) {
+    if (Array.isArray(courseState?.packDtos) && courseState.packDtos.length > 0) {
+      return courseState.packDtos.map((entry) => {
+        const dto = {
+          lessonAssoc: entry.lessonAssoc,
+          virtualCost: isPredicate ? 0 : (entry.virtualCost ?? null),
+        };
+        if (entry.scheduleGroupAssoc) dto.scheduleGroupAssoc = entry.scheduleGroupAssoc;
+        if (entry.courseSubstitutePoolAssoc || entry.substitutedCourseAssoc) {
+          dto.courseSubstitutePoolAssoc = entry.courseSubstitutePoolAssoc ?? null;
+          dto.substitutedCourseAssoc = entry.substitutedCourseAssoc ?? null;
+        }
+        return dto;
+      });
+    }
+
+    const dto = {
+      lessonAssoc,
+      virtualCost: isPredicate ? 0 : (courseState?.virtualCost ?? null),
+    };
     if (courseState?.scheduleGroupAssoc) {
       dto.scheduleGroupAssoc = courseState.scheduleGroupAssoc;
     }
+    if (courseState?.courseSubstitutePoolAssoc || courseState?.substitutedCourseAssoc) {
+      dto.courseSubstitutePoolAssoc = courseState.courseSubstitutePoolAssoc ?? null;
+      dto.substitutedCourseAssoc = courseState.substitutedCourseAssoc ?? null;
+    }
+    return [dto];
+  }
+
+  async _requestAddPredicate(job, lessonAssoc) {
+    const courseState = job.courseStates.get(lessonAssoc);
     const payload = {
       studentAssoc: Number(job.studentId),
       courseSelectTurnAssoc: Number(job.turnId),
-      requestMiddleDtos: [dto],
+      requestMiddleDtos: this._buildRequestMiddleDtos(courseState, lessonAssoc, true),
       coursePackAssoc: courseState?.coursePackAssoc ?? null,
     };
 
@@ -587,44 +695,51 @@ class Scheduler {
   }
 
   async _pollPredicatePassed(job, lessonAssoc, predicateData) {
+    const courseState = job.courseStates.get(lessonAssoc);
+    const targetIds =
+      Array.isArray(courseState?.packDtos) && courseState.packDtos.length > 0
+        ? courseState.packDtos.map((d) => d.lessonAssoc)
+        : [lessonAssoc];
+
     const path = `/api/v1/student/course-select/predicate-response/${job.studentId}/${predicateData}`;
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
       const parsed = await this._apiRequest(job, 'GET', path, undefined, { priorityFastLane: true });
       const data = parsed?.data;
       if (!data) {
-        await sleep(60, undefined, { signal: job.abortController.signal });
+        await sleep(attempt < 4 ? 60 : 120, undefined, { signal: job.abortController.signal });
         continue;
       }
       if (data.success !== true) {
         return false;
       }
-      const msgObj = data.result?.[String(lessonAssoc)] ?? data.result?.[lessonAssoc];
-      if (!msgObj) {
-        return true;
+      // 校验单门或打包组内的所有教学班：仅无报错或 DROP_NOT_IN_RANGE（可选不可退时段提示）视为可提交；
+      // ATTEND 代表与已选课时间冲突（需走免听而非普通选课），不得放行以免白耗人工滑块验证。
+      for (const id of targetIds) {
+        const msgObj = data.result?.[String(id)] ?? data.result?.[id];
+        if (!msgObj) continue;
+        const reason = typeof msgObj === 'string' ? msgObj : msgObj.textZh || msgObj.text || msgObj.textEn || '';
+        if (reason && reason !== 'DROP_NOT_IN_RANGE') {
+          return false;
+        }
       }
-      const reason = typeof msgObj === 'string' ? msgObj : msgObj.textZh || msgObj.text || '';
-      return !reason || reason === 'ATTEND' || reason === 'DROP_NOT_IN_RANGE';
+      return true;
     }
     return false;
   }
 
   async _requestAddRequest(job, lessonAssoc, options = {}) {
     const courseState = job.courseStates.get(lessonAssoc);
-    const dto = { lessonAssoc, virtualCost: null };
-    if (courseState?.scheduleGroupAssoc) {
-      dto.scheduleGroupAssoc = courseState.scheduleGroupAssoc;
-    }
     const payload = {
       studentAssoc: Number(job.studentId),
       courseSelectTurnAssoc: Number(job.turnId),
-      requestMiddleDtos: [dto],
+      requestMiddleDtos: this._buildRequestMiddleDtos(courseState, lessonAssoc, false),
       coursePackAssoc: courseState?.coursePackAssoc ?? null,
     };
     if (options.hasCaptcha) {
       payload.captcha_response = '1';
     }
 
-    // Critical seat-locking request bypasses polling throttle for zero-ms submission latency!
+    // 关键锁座提交请求走零延迟快速通道，绕过日常探路轮询节流器
     const parsed = await this._apiRequest(job, 'POST', '/api/v1/student/course-select/add-request', payload, {
       priorityFastLane: true,
     });
@@ -639,12 +754,12 @@ class Scheduler {
 
   async _pollAddDropSuccess(job, addReqData) {
     const path = `/api/v1/student/course-select/add-drop-response/${job.studentId}/${addReqData}`;
-    for (let attempt = 0; attempt < 10; attempt += 1) {
+    for (let attempt = 0; attempt < 14; attempt += 1) {
       const parsed = await this._apiRequest(job, 'GET', path, undefined, { priorityFastLane: true });
       if (parsed?.data) {
         return Boolean(parsed.data.success);
       }
-      await sleep(200, undefined, { signal: job.abortController.signal });
+      await sleep(attempt < 5 ? 200 : 450, undefined, { signal: job.abortController.signal });
     }
     return false;
   }

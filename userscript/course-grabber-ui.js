@@ -1,5 +1,5 @@
-// @version      0.6
-// @compatible   course-grabber.user.js >= 0.6.0
+// @version      0.7
+// @compatible   course-grabber.user.js >= 0.7.0
 // @description  Google Material Design 3 (Light) UI assets & vector icons for XK Automation Assistant.
 
 (function (global) {
@@ -328,6 +328,27 @@
                 .status-paused { background: #e8eaed; color: #444746; }
                 @keyframes m3-pulse { 0% { box-shadow: 0 0 0 0 rgba(11, 87, 208, 0.28); } 70% { box-shadow: 0 0 0 6px rgba(11, 87, 208, 0); } 100% { box-shadow: 0 0 0 0 rgba(11, 87, 208, 0); } }
 
+                .course-actions {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 4px;
+                    flex-shrink: 0;
+                }
+                .course-actions .virtual-cost-pill {
+                    width: auto;
+                    height: 22px;
+                    padding: 0 8px;
+                    border-radius: 999px;
+                    font-size: 11px;
+                    font-weight: 500;
+                    background: #e8f0fe;
+                    color: #0b57d0;
+                    font-variant-numeric: tabular-nums;
+                }
+                .course-actions .virtual-cost-pill:hover {
+                    background: #d3e3fd;
+                    color: #041e49;
+                }
                 .course-actions button {
                     background: transparent;
                     border: none;
@@ -341,7 +362,7 @@
                     border-radius: 999px;
                     transition: background 0.15s ease, color 0.15s ease;
                 }
-                .course-actions button:hover { background: #f9dedc; color: #b3261e; }
+                .course-actions button[data-action="delete"]:hover { background: #f9dedc; color: #b3261e; }
 
                 .grabber-sub-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
                 .btn-secondary {
@@ -475,11 +496,22 @@
             const courseCode = course.courseCode || course.lessonCode || '待同步';
             const teacherText = Array.isArray(course.teacherNames) && course.teacherNames.length > 0
                 ? course.teacherNames.join('、')
-                : '待获取';
+                : (course.lessonCode ? '暂无安排' : '待获取');
             const creditText = course.credits === null || course.credits === undefined ? '待同步' : String(course.credits);
             const campusText = course.campus || '待同步';
             const limitText = course.limitCount === null || course.limitCount === undefined ? '待同步' : String(course.limitCount);
             const remarkText = course.selectionRemark || '无';
+            const extraTags = [];
+            if (course.virtualCost !== null && course.virtualCost !== undefined) {
+                extraTags.push(`意愿值: ${course.virtualCost}`);
+            }
+            if (course.substitutedCourseAssoc || course.courseSubstitutePoolAssoc) {
+                extraTags.push('替代/重修关联');
+            }
+            if (course.coursePackAssoc) {
+                const packCount = Array.isArray(course.packDtos) ? course.packDtos.length : 1;
+                extraTags.push(`打包选课(${packCount}门)`);
+            }
             const scheduleDetails = Array.isArray(course.scheduleSummary) && course.scheduleSummary.length > 0
                 ? course.scheduleSummary.slice(0, 4).map(item => escapeHtml(item)).join('<br>')
                 : '待获取';
@@ -492,6 +524,7 @@
                 <div class="hover-row"><div class="hover-key">学分</div><div class="hover-value">${escapeHtml(creditText)}</div></div>
                 <div class="hover-row"><div class="hover-key">校区</div><div class="hover-value">${escapeHtml(campusText)}</div></div>
                 <div class="hover-row"><div class="hover-key">容量</div><div class="hover-value">${escapeHtml(limitText)}</div></div>
+                ${extraTags.length ? `<div class="hover-row hover-wide"><div class="hover-key">附加参数</div><div class="hover-value">${escapeHtml(extraTags.join(' · '))}</div></div>` : ''}
                 ${timetable ? [
                 ['教学班', course.lessonCode], ['总学时', course.totalPeriod],
                 ['授课语言', course.teachLang?.nameZh || course.teachLang?.nameEn],
@@ -514,7 +547,7 @@
             const courseName = course.courseName || `ID: ${course.lessonAssoc}`;
             const teachersText = course.teacherNames && course.teacherNames.length > 0
                 ? course.teacherNames.join('、')
-                : '教师信息同步中';
+                : (course.lessonCode ? '暂无授课教师信息' : '教师信息同步中');
             let rightContent;
             if (isGrabbing) {
                 const statusClass = course.status === 'success' ? 'status-success' : (course.isPaused ? 'status-paused' : 'status-running');
@@ -524,7 +557,12 @@
                 const actionLabel = course.status === 'success' ? `${courseName}：已完成` : `${course.isPaused ? '恢复' : '暂停'} ${courseName}`;
                 rightContent = `<button class="course-status-pill ${statusClass}" data-index="${index}" data-action="toggle-pause" title="${escapeHtml(statusText)}" aria-label="${escapeHtml(actionLabel)}" ${disabledAttr}>${statusIcon}</button>`;
             } else {
-                rightContent = `<div class="course-actions"><button data-index="${index}" data-action="delete" title="移除" aria-label="移除 ${escapeHtml(courseName)}">${ICONS.trash}</button></div>`;
+                const showVirtualPill = Boolean(course.showVirtualCost || (course.virtualCost !== null && course.virtualCost !== undefined));
+                const costVal = course.virtualCost ?? 0;
+                const virtualBtn = showVirtualPill
+                    ? `<button class="virtual-cost-pill" data-index="${index}" data-action="edit-virtual-cost" title="设置意愿值" aria-label="设置 ${escapeHtml(courseName)} 意愿值">意愿 ${escapeHtml(costVal)}</button>`
+                    : '';
+                rightContent = `<div class="course-actions">${virtualBtn}<button data-index="${index}" data-action="delete" title="移除" aria-label="移除 ${escapeHtml(courseName)}">${ICONS.trash}</button></div>`;
             }
             return `
                 ${isGrabbing ? '' : `<span class="course-drag-handle" draggable="true" title="上下拖动调整优先级" aria-label="拖动 ${escapeHtml(courseName)} 排序">${ICONS.drag}</span>`}

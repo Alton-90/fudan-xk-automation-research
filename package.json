@@ -1,12 +1,11 @@
 {
   "name": "fudan-xk-automation-research",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Research prototype on browser state synchronization, human-in-the-loop interaction, and rate-limited asynchronous task scheduling.",
-  "author": "Alton-90, Gemini & Claude",
+  "author": "Alton-90",
   "contributors": [
-    "Alton-90",
-    "Gemini",
-    "Claude"
+    "Gemini <200291788+gemini-code-assist@users.noreply.github.com>",
+    "Claude <noreply@anthropic.com>"
   ],
   "license": "AGPL-3.0-only",
   "type": "commonjs",

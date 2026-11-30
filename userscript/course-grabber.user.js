@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         复旦选课自动化研究助手 (XK Automation Lab)
 // @namespace    https://github.com/Alton-90/fudan-xk-automation-research
-// @version      0.6.1
+// @version      0.7.0
 // @description  浏览器状态同步与受控并发调度技术研究示例（内置防滥用限频护栏，图形验证由用户本人手动完成）
-// @author       Alton-90, Gemini & Claude (Derived from LinearSakana/fudan-xk-automation under AGPL-3.0)
+// @author       Alton-90 (Derived from LinearSakana/fudan-xk-automation under AGPL-3.0)
 // @license      AGPL-3.0-only
 // @match        *://xk.fudan.edu.cn/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=fudan.edu.cn
@@ -14,8 +14,8 @@
 // ==/UserScript==
 
 /* === BEGIN_UI_ASSETS === */
-// @version      0.6
-// @compatible   course-grabber.user.js >= 0.6.0
+// @version      0.7
+// @compatible   course-grabber.user.js >= 0.7.0
 // @description  Google Material Design 3 (Light) UI assets & vector icons for XK Automation Assistant.
 
 (function (global) {
@@ -344,6 +344,27 @@
                 .status-paused { background: #e8eaed; color: #444746; }
                 @keyframes m3-pulse { 0% { box-shadow: 0 0 0 0 rgba(11, 87, 208, 0.28); } 70% { box-shadow: 0 0 0 6px rgba(11, 87, 208, 0); } 100% { box-shadow: 0 0 0 0 rgba(11, 87, 208, 0); } }
 
+                .course-actions {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 4px;
+                    flex-shrink: 0;
+                }
+                .course-actions .virtual-cost-pill {
+                    width: auto;
+                    height: 22px;
+                    padding: 0 8px;
+                    border-radius: 999px;
+                    font-size: 11px;
+                    font-weight: 500;
+                    background: #e8f0fe;
+                    color: #0b57d0;
+                    font-variant-numeric: tabular-nums;
+                }
+                .course-actions .virtual-cost-pill:hover {
+                    background: #d3e3fd;
+                    color: #041e49;
+                }
                 .course-actions button {
                     background: transparent;
                     border: none;
@@ -357,7 +378,7 @@
                     border-radius: 999px;
                     transition: background 0.15s ease, color 0.15s ease;
                 }
-                .course-actions button:hover { background: #f9dedc; color: #b3261e; }
+                .course-actions button[data-action="delete"]:hover { background: #f9dedc; color: #b3261e; }
 
                 .grabber-sub-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
                 .btn-secondary {
@@ -491,11 +512,22 @@
             const courseCode = course.courseCode || course.lessonCode || '待同步';
             const teacherText = Array.isArray(course.teacherNames) && course.teacherNames.length > 0
                 ? course.teacherNames.join('、')
-                : '待获取';
+                : (course.lessonCode ? '暂无安排' : '待获取');
             const creditText = course.credits === null || course.credits === undefined ? '待同步' : String(course.credits);
             const campusText = course.campus || '待同步';
             const limitText = course.limitCount === null || course.limitCount === undefined ? '待同步' : String(course.limitCount);
             const remarkText = course.selectionRemark || '无';
+            const extraTags = [];
+            if (course.virtualCost !== null && course.virtualCost !== undefined) {
+                extraTags.push(`意愿值: ${course.virtualCost}`);
+            }
+            if (course.substitutedCourseAssoc || course.courseSubstitutePoolAssoc) {
+                extraTags.push('替代/重修关联');
+            }
+            if (course.coursePackAssoc) {
+                const packCount = Array.isArray(course.packDtos) ? course.packDtos.length : 1;
+                extraTags.push(`打包选课(${packCount}门)`);
+            }
             const scheduleDetails = Array.isArray(course.scheduleSummary) && course.scheduleSummary.length > 0
                 ? course.scheduleSummary.slice(0, 4).map(item => escapeHtml(item)).join('<br>')
                 : '待获取';
@@ -508,6 +540,7 @@
                 <div class="hover-row"><div class="hover-key">学分</div><div class="hover-value">${escapeHtml(creditText)}</div></div>
                 <div class="hover-row"><div class="hover-key">校区</div><div class="hover-value">${escapeHtml(campusText)}</div></div>
                 <div class="hover-row"><div class="hover-key">容量</div><div class="hover-value">${escapeHtml(limitText)}</div></div>
+                ${extraTags.length ? `<div class="hover-row hover-wide"><div class="hover-key">附加参数</div><div class="hover-value">${escapeHtml(extraTags.join(' · '))}</div></div>` : ''}
                 ${timetable ? [
                 ['教学班', course.lessonCode], ['总学时', course.totalPeriod],
                 ['授课语言', course.teachLang?.nameZh || course.teachLang?.nameEn],
@@ -530,7 +563,7 @@
             const courseName = course.courseName || `ID: ${course.lessonAssoc}`;
             const teachersText = course.teacherNames && course.teacherNames.length > 0
                 ? course.teacherNames.join('、')
-                : '教师信息同步中';
+                : (course.lessonCode ? '暂无授课教师信息' : '教师信息同步中');
             let rightContent;
             if (isGrabbing) {
                 const statusClass = course.status === 'success' ? 'status-success' : (course.isPaused ? 'status-paused' : 'status-running');
@@ -540,7 +573,12 @@
                 const actionLabel = course.status === 'success' ? `${courseName}：已完成` : `${course.isPaused ? '恢复' : '暂停'} ${courseName}`;
                 rightContent = `<button class="course-status-pill ${statusClass}" data-index="${index}" data-action="toggle-pause" title="${escapeHtml(statusText)}" aria-label="${escapeHtml(actionLabel)}" ${disabledAttr}>${statusIcon}</button>`;
             } else {
-                rightContent = `<div class="course-actions"><button data-index="${index}" data-action="delete" title="移除" aria-label="移除 ${escapeHtml(courseName)}">${ICONS.trash}</button></div>`;
+                const showVirtualPill = Boolean(course.showVirtualCost || (course.virtualCost !== null && course.virtualCost !== undefined));
+                const costVal = course.virtualCost ?? 0;
+                const virtualBtn = showVirtualPill
+                    ? `<button class="virtual-cost-pill" data-index="${index}" data-action="edit-virtual-cost" title="设置意愿值" aria-label="设置 ${escapeHtml(courseName)} 意愿值">意愿 ${escapeHtml(costVal)}</button>`
+                    : '';
+                rightContent = `<div class="course-actions">${virtualBtn}<button data-index="${index}" data-action="delete" title="移除" aria-label="移除 ${escapeHtml(courseName)}">${ICONS.trash}</button></div>`;
             }
             return `
                 ${isGrabbing ? '' : `<span class="course-drag-handle" draggable="true" title="上下拖动调整优先级" aria-label="拖动 ${escapeHtml(courseName)} 排序">${ICONS.drag}</span>`}
@@ -565,72 +603,140 @@
     const SERVER_BASE_URL = 'http://127.0.0.1:30522';
     const CDN_HOST = 'cdn-fudan.demo.supwisdom.com';
     const LOCAL_CDN_PROXY = `${SERVER_BASE_URL}/cdn-proxy`;
+    const CDN_FALLBACK_TIMEOUT_MS = 3500;
 
-    // --- 本地 CDN 直连加速（解决开启海外 VPN/代理时树维 CDN 加载超时白屏问题，不改动任何系统代理） ---
+    // --- 防白屏智能 CDN 容灾加速（原生直连优先；仅当树维 CDN 超时/失败且本地服务在线时无感回退本地代理，未启动本地服务时绝不白屏） ---
     const CdnBooster = {
+        localProxyHealthy: null,
+        cdnDegraded: false,
+        probePromise: null,
         rewriteUrl(url) {
             if (typeof url !== 'string' || !url.includes(CDN_HOST)) return url;
             return url.replace(/^https?:\/\/cdn-fudan\.demo\.supwisdom\.com/i, LOCAL_CDN_PROXY);
         },
-        rewriteElement(el) {
-            if (!el || el.nodeType !== 1) return;
+        shouldProxyRuntimeRequests() {
+            return Boolean(this.cdnDegraded && this.localProxyHealthy === true);
+        },
+        markLocalServerHealthy(healthy) {
+            this.localProxyHealthy = Boolean(healthy);
+        },
+        probeLocalServer() {
+            if (this.localProxyHealthy === true) return Promise.resolve(true);
+            if (this.probePromise) return this.probePromise;
+            const origFetch = this._origFetch || window.fetch;
+            if (typeof origFetch !== 'function') return Promise.resolve(false);
+            const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => ctrl.abort(), 700) : null;
+            this.probePromise = origFetch
+                .call(window, `${SERVER_BASE_URL}/status`, ctrl ? { signal: ctrl.signal } : undefined)
+                .then((res) => {
+                    const ok = Boolean(res && res.ok);
+                    this.localProxyHealthy = ok;
+                    return ok;
+                })
+                .catch(() => {
+                    this.localProxyHealthy = false;
+                    return false;
+                })
+                .finally(() => {
+                    if (timer) clearTimeout(timer);
+                    this.probePromise = null;
+                });
+            return this.probePromise;
+        },
+        async fallbackElementToLocalProxy(el, origUrl) {
+            if (!el || !el.isConnected || el.dataset.grabberProxied) return;
+            this.cdnDegraded = true;
+            const healthy = await this.probeLocalServer();
+            if (!healthy || !el.isConnected || el.dataset.grabberProxied) return;
+            const nextUrl = this.rewriteUrl(origUrl);
+            if (nextUrl === origUrl) return;
+            el.dataset.grabberProxied = '1';
+            if (el.tagName === 'LINK') {
+                const clone = el.cloneNode(true);
+                clone.setAttribute('href', nextUrl);
+                clone.dataset.grabberProxied = '1';
+                el.replaceWith(clone);
+            } else if (el.tagName === 'SCRIPT') {
+                const replacement = document.createElement('script');
+                replacement.src = nextUrl;
+                replacement.async = false;
+                replacement.dataset.grabberProxied = '1';
+                el.replaceWith(replacement);
+            } else if (el.tagName === 'IMG') {
+                el.setAttribute('src', nextUrl);
+            }
+        },
+        guardElement(el) {
+            if (!el || el.nodeType !== 1 || el.dataset.grabberGuarded || el.dataset.grabberProxied) return;
             const tag = el.tagName;
             if (tag === 'LINK') {
                 const href = el.getAttribute('href');
-                if (href && href.includes(CDN_HOST)) {
-                    const rel = (el.getAttribute('rel') || '').toLowerCase();
-                    if (rel === 'prefetch' || rel === 'preload') {
-                        el.remove();
-                        return;
-                    }
-                    el.setAttribute('href', this.rewriteUrl(href));
-                }
+                if (!href || !href.includes(CDN_HOST)) return;
+                const rel = (el.getAttribute('rel') || '').toLowerCase();
+                if (rel !== 'stylesheet') return;
+                el.dataset.grabberGuarded = '1';
+                const timer = setTimeout(() => {
+                    if (!el.sheet) this.fallbackElementToLocalProxy(el, href);
+                }, CDN_FALLBACK_TIMEOUT_MS);
+                el.addEventListener('load', () => clearTimeout(timer), { once: true });
+                el.addEventListener('error', () => {
+                    clearTimeout(timer);
+                    this.fallbackElementToLocalProxy(el, href);
+                }, { once: true });
             } else if (tag === 'SCRIPT') {
                 const src = el.getAttribute('src');
-                if (src && src.includes(CDN_HOST) && !el.dataset.grabberProxied) {
-                    const nextSrc = this.rewriteUrl(src);
-                    el.dataset.grabberProxied = '1';
-                    if (!el.isConnected) {
-                        el.setAttribute('src', nextSrc);
-                    } else {
-                        // Replace in-flight blocked parser script with ordered local-proxied script
-                        const replacement = document.createElement('script');
-                        replacement.src = nextSrc;
-                        replacement.async = false;
-                        replacement.dataset.grabberProxied = '1';
-                        el.replaceWith(replacement);
-                    }
-                }
+                if (!src || !src.includes(CDN_HOST)) return;
+                el.dataset.grabberGuarded = '1';
+                let loaded = false;
+                const timer = setTimeout(() => {
+                    if (!loaded) this.fallbackElementToLocalProxy(el, src);
+                }, CDN_FALLBACK_TIMEOUT_MS);
+                el.addEventListener('load', () => {
+                    loaded = true;
+                    clearTimeout(timer);
+                }, { once: true });
+                el.addEventListener('error', () => {
+                    clearTimeout(timer);
+                    this.fallbackElementToLocalProxy(el, src);
+                }, { once: true });
             } else if (tag === 'IMG') {
                 const src = el.getAttribute('src');
-                if (src && src.includes(CDN_HOST)) {
-                    el.setAttribute('src', this.rewriteUrl(src));
-                }
+                if (!src || !src.includes(CDN_HOST)) return;
+                el.dataset.grabberGuarded = '1';
+                el.addEventListener('error', () => this.fallbackElementToLocalProxy(el, src), { once: true });
             }
         },
         init() {
-            const rewriteTree = (root) => {
+            this._origFetch = typeof window.fetch === 'function' ? window.fetch : null;
+            this.probeLocalServer();
+
+            const guardTree = (root) => {
                 if (!root || !root.querySelectorAll) return;
-                root.querySelectorAll('link[href], script[src], img[src]').forEach(el => this.rewriteElement(el));
+                root.querySelectorAll('link[href], script[src], img[src]').forEach(el => this.guardElement(el));
             };
-            rewriteTree(document.documentElement);
+            guardTree(document.documentElement);
 
             const obs = new MutationObserver((mutations) => {
                 for (const m of mutations) {
                     for (const node of m.addedNodes) {
                         if (node.nodeType !== 1) continue;
-                        this.rewriteElement(node);
-                        rewriteTree(node);
+                        this.guardElement(node);
+                        guardTree(node);
                     }
                 }
             });
             obs.observe(document.documentElement, { childList: true, subtree: true });
 
-            if (typeof window.fetch === 'function') {
-                const origFetch = window.fetch;
+            if (this._origFetch) {
+                const origFetch = this._origFetch;
                 window.fetch = function (input, init) {
                     if (typeof input === 'string' && input.includes(CDN_HOST)) {
-                        input = CdnBooster.rewriteUrl(input);
+                        return origFetch.call(this, input, init).catch(async (err) => {
+                            const healthy = await CdnBooster.probeLocalServer();
+                            if (!healthy) throw err;
+                            return origFetch.call(this, CdnBooster.rewriteUrl(input), init);
+                        });
                     }
                     return origFetch.call(this, input, init);
                 };
@@ -641,15 +747,17 @@
 
     const STORAGE_KEY = 'fudan_course_grabber_state';
     const FIRST_RUN_NOTICE_KEY = 'first_run_notice_m3_v1';
-    const CURRENT_SCRIPT_VERSION = '0.6.1';
+    const CURRENT_SCRIPT_VERSION = '0.7.0';
     const MAX_CONCURRENCY = 3;
-    const MAX_COURSES = 15;
+    const MAX_COURSES = 15; // 与服务端防滥用硬上限严格对齐
     const STATE = {
         courses: [], // 课程可处于如下状态： 'pending' | 'paused' | 'success' | 'selected'
         selectedCourses: [],
         courseConflicts: new Map(), // lessonAssoc -> Array<{ lessonAssoc, lessonNameZh }>
         studentId: '',
         turnId: '',
+        enableVirtualWallet: false, // 当前选课轮次是否开启意愿值竞价
+        sessionExpired: false,
         headers: {}, // 从选课请求捕获并复用的 HTTP headers
         isGrabbing: false,
         waitingManualCaptcha: false,
@@ -668,7 +776,7 @@
     function watchDialog() {
         const handledDialogs = new WeakSet();
         const closeSpecificDialog = () => {
-            document.querySelectorAll('div.el-dialog[aria-label="选课结果"], div.el-dialog').forEach((dialog) => {
+            document.querySelectorAll('div.el-dialog[aria-label="选课结果"], div.el-dialog[aria-label="Course enrollment results"], div.el-dialog').forEach((dialog) => {
                 if (dialog.getClientRects().length === 0) {
                     handledDialogs.delete(dialog);
                     return;
@@ -676,14 +784,25 @@
                 if (handledDialogs.has(dialog)) return;
 
                 const titleText = dialog.querySelector('.el-dialog__title')?.textContent?.trim() || '';
-                if (dialog.getAttribute('aria-label') !== '选课结果' && titleText !== '选课结果') return;
+                const ariaLabel = dialog.getAttribute('aria-label') || '';
+                const isResultDialog =
+                    ariaLabel === '选课结果' ||
+                    ariaLabel === 'Course enrollment results' ||
+                    titleText === '选课结果' ||
+                    titleText === 'Course enrollment results';
+                if (!isResultDialog) return;
 
                 const result = dialog.querySelector('.el-dialog__body .result-content');
                 const resultText = result?.textContent.trim() || '';
-                if (resultText !== '可选人数已满，请有余量后再选' && !resultText.includes('与已选课程时间冲突')) return;
+                const isAutoClosable =
+                    resultText === '可选人数已满，请有余量后再选' ||
+                    resultText.includes('可选人数已满') ||
+                    resultText.includes('与已选课程时间冲突') ||
+                    resultText.includes('和已选课程存在时间冲突');
+                if (!isAutoClosable) return;
 
                 const closeButton = Array.from(dialog.querySelectorAll('button.el-button'))
-                    .find(button => !button.disabled && button.textContent.replace(/\s/g, '') === '关闭');
+                    .find(button => !button.disabled && ['关闭', '确定', 'Close', 'Confirm'].includes(button.textContent.replace(/\s/g, '')));
                 if (!closeButton) return;
 
                 handledDialogs.add(dialog);
@@ -860,6 +979,14 @@
             };
             if (course.scheduleGroupAssoc) item.scheduleGroupAssoc = course.scheduleGroupAssoc;
             if (course.coursePackAssoc != null) item.coursePackAssoc = course.coursePackAssoc;
+            if (course.substitutedCourseAssoc != null) item.substitutedCourseAssoc = course.substitutedCourseAssoc;
+            if (course.courseSubstitutePoolAssoc != null) item.courseSubstitutePoolAssoc = course.courseSubstitutePoolAssoc;
+            if (course.virtualCost !== null && course.virtualCost !== undefined) {
+                item.virtualCost = course.virtualCost;
+            }
+            if (Array.isArray(course.packDtos) && course.packDtos.length > 0) {
+                item.packDtos = course.packDtos;
+            }
             courses.push(item);
         });
         return courses;
@@ -1210,8 +1337,10 @@
         renderSession() {
             const studentIdEl = this.elements['header-student-id'];
             const studentIdText = STATE.studentId ? STATE.studentId : '未捕获';
+            const tokenMissing = Boolean(STATE.studentId && !AutoContext.readTokenFromCookie() && !STATE.headers?.authorization && !STATE.headers?.Authorization);
+            const isExpired = Boolean(STATE.sessionExpired || tokenMissing);
             if (studentIdEl) {
-                if (STATE.courses.some(course => ExecutionEngine.isCourseInfoIncomplete(course))) {
+                if (isExpired) {
                     studentIdEl.textContent = '会话已过期';
                 } else {
                     studentIdEl.textContent = 'ID: ' + studentIdText;
@@ -1220,7 +1349,7 @@
             }
             const resetBtn = this.elements['reset-btn'];
             if (resetBtn) {
-                resetBtn.classList.toggle('important-hint', STATE.courses.some(course => ExecutionEngine.isCourseInfoIncomplete(course)));
+                resetBtn.classList.toggle('important-hint', isExpired);
             }
             const hintEl = this.elements['captcha-mode-hint'];
             if (hintEl) {
@@ -1273,8 +1402,13 @@
                     STATE.courseConflicts.get(Number(course.lessonAssoc))?.length ? 'course-conflict' : '',
                     course.status === 'paused' && STATE.isGrabbing ? 'course-paused' : '',
                 ].filter(Boolean).join(' ');
-                // 保持 UI 资源接口兼容性
-                const view = {...course, status: isCourseSuccessful(course) ? 'success' : 'pending', isPaused: course.status === 'paused'};
+                // 保持 UI 资源接口兼容性，并在意愿值轮次透传意愿值编辑入口标识
+                const view = {
+                    ...course,
+                    status: isCourseSuccessful(course) ? 'success' : 'pending',
+                    isPaused: course.status === 'paused',
+                    showVirtualCost: STATE.enableVirtualWallet,
+                };
                 return `<li data-index="${index}" class="${classes}">${UI_ASSETS.courseListItem(view, index, STATE.isGrabbing, escapeHtml)}</li>`;
             }).join('');
             // 仅更新指标时保留显示状态
@@ -1413,6 +1547,20 @@
                     return;
                 }
 
+                if (target.dataset.action === 'edit-virtual-cost') {
+                    const currentVal = course.virtualCost ?? 0;
+                    const rawInput = prompt(`请输入「${course.courseName || course.lessonAssoc}」的意愿值（非负整数）：`, String(currentVal));
+                    if (rawInput === null) return;
+                    const trimmed = rawInput.trim();
+                    const parsedCost = trimmed === '' ? 0 : Number(trimmed);
+                    if (!Number.isFinite(parsedCost) || parsedCost < 0 || !Number.isInteger(parsedCost)) {
+                        alert('意愿值必须是非负整数（如 0、10、50）');
+                        return;
+                    }
+                    CourseStore.updateDetails([{ lessonAssoc: course.lessonAssoc, virtualCost: parsedCost }]);
+                    return;
+                }
+
                 if (target.dataset.action === 'delete') {
                     CourseStore.remove(index);
                 }
@@ -1509,16 +1657,16 @@
                     return;
                 }
                 AutoContext.syncFromPage();
-                const vueLessons = TableEnhancer.readCurrentTableLessons();
-                if (vueLessons.length > 0) {
-                    const normalized = vueLessons.map(lesson => normalizeLessonDetails(lesson));
+                const normalized = TableEnhancer.readCurrentTableLessonItems();
+                if (normalized.length > 0) {
                     const importedCount = CourseStore.addWithDetails(normalized);
                     ExecutionEngine.refreshSelectedCourses().catch(() => {});
-                    alert(`已直接从当前表格导入 ${importedCount} 门新课程（共检测到 ${normalized.length} 门）！`);
+                    TableEnhancer.decorateRows();
+                    alert(`已直接从当前活动抽屉/表格导入 ${importedCount} 门新课程（共检测到 ${normalized.length} 门，队列上限 ${MAX_COURSES} 门）！`);
                     return;
                 }
                 SettingsStore.update({isImporting: true});
-                alert('导入模式已开启！请在选课页面进行一次翻页或筛选操作，脚本即自动捕获当前页所有课程');
+                alert('导入模式已开启！请在选课页面打开课程抽屉、翻页或筛选操作，脚本将自动捕获教学班列表');
             });
         }
     };
@@ -1607,6 +1755,7 @@
             }
             STATE.studentId = nextStudentId;
             STATE.turnId = nextTurnId;
+            STATE.sessionExpired = false;
             STATE.headers = Object.fromEntries(Object.entries(headers)
                 .filter(([name]) => !['host', 'content-length'].includes(name.toLowerCase())));
             Persistence.save();
@@ -1614,6 +1763,7 @@
         reset() {
             STATE.studentId = '';
             STATE.turnId = '';
+            STATE.sessionExpired = false;
             STATE.headers = {};
             CourseStore.setSelected([]);
             STATE.rps = 0;
@@ -1632,6 +1782,7 @@
                 courses: STATE.courses,
                 studentId: STATE.studentId,
                 turnId: STATE.turnId,
+                enableVirtualWallet: STATE.enableVirtualWallet,
                 headers: STATE.headers,
                 skipCaptcha: STATE.skipCaptcha,
                 concurrency: STATE.concurrency,
@@ -1668,9 +1819,10 @@
                         schedule: Array.isArray(course.schedule) ? course.schedule.filter(item => item && typeof item === 'object') : [],
                         scheduleSummary: Array.isArray(course.scheduleSummary) ? course.scheduleSummary.filter(item => typeof item === 'string') : [],
                     };
-                }).filter(Boolean);
+                }).filter(Boolean).slice(0, MAX_COURSES);
                 STATE.studentId = String(parsed.studentId ?? '');
                 STATE.turnId = String(parsed.turnId ?? '');
+                STATE.enableVirtualWallet = parsed.enableVirtualWallet === true;
                 STATE.headers = parsed.headers && typeof parsed.headers === 'object' && !Array.isArray(parsed.headers)
                     ? Object.fromEntries(Object.entries(parsed.headers).filter(([, value]) => typeof value === 'string')) : {};
                 STATE.skipCaptcha = parsed.skipCaptcha === true;
@@ -1681,11 +1833,35 @@
         }
     };
 
-    // --- 自动会话识别与新版表格增强 ---
+    // --- 根级 Vuex 状态同步与全视图上下文感知（兼容培养方案/重修/公选/跨专业/全部课程/课表选课全场景） ---
     const AutoContext = {
+        getAppVm() {
+            return document.querySelector('#app')?.__vue__
+                || document.querySelector('#course-select-app')?.__vue__
+                || null;
+        },
+        getStore() {
+            return this.getAppVm()?.$store || null;
+        },
         readTokenFromCookie() {
             const match = document.cookie.match(/(?:^|;\s*)cs-course-select-student-token=([^;]+)/);
-            return match && match[1] ? decodeURIComponent(match[1].trim()) : '';
+            if (match && match[1]) return decodeURIComponent(match[1].trim());
+            const storeToken = this.getStore()?.getters?.token;
+            return typeof storeToken === 'string' ? storeToken.trim() : '';
+        },
+        readTurnOptions() {
+            const rawFromStore = this.getStore()?.getters?.options;
+            if (rawFromStore) {
+                if (typeof rawFromStore === 'object') return rawFromStore;
+                if (typeof rawFromStore === 'string') {
+                    try { return JSON.parse(rawFromStore); } catch {}
+                }
+            }
+            const rawFromStorage = localStorage.getItem('cs-course-select-options');
+            if (rawFromStorage) {
+                try { return JSON.parse(rawFromStorage); } catch {}
+            }
+            return null;
         },
         parseRouteIds() {
             const hash = window.location.hash || '';
@@ -1693,22 +1869,44 @@
             if (match) {
                 return { studentId: match[1], turnId: match[2] };
             }
-            const lessonVm = document.querySelector('#pane-allLesson #suitable-lessons > div')?.__vue__;
-            const vmStudentId = lessonVm?.$store?.getters?.studentId || localStorage.getItem('cs-course-select-student-id');
-            const vmTurnId = lessonVm?.options?.turn?.id || lessonVm?.$store?.getters?.options?.turn?.id;
+            const store = this.getStore();
+            const turnOpts = this.readTurnOptions();
+            const cookieStdMatch = document.cookie.match(/(?:^|;\s*)cs-course-select-student-id=([^;]+)/);
+            const vmStudentId = store?.getters?.studentId
+                || localStorage.getItem('cs-course-select-student-id')
+                || (cookieStdMatch && cookieStdMatch[1] ? decodeURIComponent(cookieStdMatch[1].trim()) : '');
+            const vmTurnId = turnOpts?.turn?.id;
             if (vmStudentId && vmTurnId) {
                 return { studentId: String(vmStudentId), turnId: String(vmTurnId) };
             }
             return null;
         },
+        syncTurnCapabilities() {
+            const turnOpts = this.readTurnOptions();
+            if (!turnOpts?.turn?.turnMode) return false;
+            const nextWallet = Boolean(turnOpts.turn.turnMode.enableVirtualWallet);
+            if (STATE.enableVirtualWallet !== nextWallet) {
+                STATE.enableVirtualWallet = nextWallet;
+                Persistence.save();
+                return true;
+            }
+            return false;
+        },
         syncFromPage(force = false) {
+            const walletChanged = this.syncTurnCapabilities();
             const ids = this.parseRouteIds();
             const token = this.readTokenFromCookie();
-            if (!ids || !token) return false;
+            if (!ids || !token) {
+                if (walletChanged) UI.render();
+                return false;
+            }
 
             const currentAuth = STATE.headers?.authorization || STATE.headers?.Authorization || '';
             const changed = force || STATE.studentId !== ids.studentId || STATE.turnId !== ids.turnId || currentAuth !== token;
-            if (!changed) return true;
+            if (!changed) {
+                if (walletChanged) UI.render();
+                return true;
+            }
 
             const mergedHeaders = {
                 ...STATE.headers,
@@ -1718,6 +1916,39 @@
             SessionStore.capture(ids.studentId, ids.turnId, mergedHeaders);
             UI.render();
             return true;
+        },
+        /**
+         * 联动标记原网页本地已选课缓存为 dirty（对齐线上模块 25a9 makeDirty 协议），使切 Tab/抽屉时立即重拉
+         */
+        markNativeSelectedCacheDirty() {
+            if (!STATE.studentId || !STATE.turnId) return;
+            const dirtyKey = `cs-selectedLessons-${STATE.studentId}-${STATE.turnId}-dirty`;
+            try {
+                if (localStorage.getItem(dirtyKey) !== null) {
+                    localStorage.setItem(dirtyKey, 'true');
+                }
+            } catch {}
+        },
+        /**
+         * 从原网页已缓存的全量静态精简课表（simplestLessons）读取基础元数据用于离线兜底
+         */
+        readSimplestLessonsMap() {
+            const map = new Map();
+            let list = this.getStore()?.getters?.simplestLessons;
+            if (!Array.isArray(list) || list.length === 0) {
+                if (STATE.studentId && STATE.turnId) {
+                    const raw = localStorage.getItem(`cs-simplestLessons-${STATE.studentId}-${STATE.turnId}`);
+                    if (raw) {
+                        try { list = JSON.parse(raw); } catch {}
+                    }
+                }
+            }
+            if (!Array.isArray(list)) return map;
+            for (const item of list) {
+                const id = normalizeLessonAssoc(item?.id);
+                if (id !== null) map.set(id, item);
+            }
+            return map;
         },
     };
 
@@ -1729,18 +1960,30 @@
             this.styleInjected = true;
             const style = document.createElement('style');
             style.textContent = `
+                .grabber-op-cell {
+                    display: flex !important;
+                    flex-direction: column !important;
+                    align-items: center !important;
+                    justify-content: center !important;
+                    gap: 4px !important;
+                }
+                .grabber-op-cell > button.el-button {
+                    margin-left: 0 !important;
+                }
                 .grabber-row-add-btn {
-                    margin-left: 5px !important;
-                    padding: 5px 10px !important;
-                    font-size: 12px !important;
+                    margin: 0 !important;
+                    padding: 4px 8px !important;
+                    min-width: 56px !important;
+                    font-size: 11.5px !important;
                     font-weight: 500 !important;
                     border-radius: 999px !important;
                     border: 1px solid transparent !important;
                     background: #d3e3fd !important;
                     color: #0b57d0 !important;
                     cursor: pointer !important;
-                    line-height: 1 !important;
-                    transition: background 0.15s ease !important;
+                    line-height: 1.1 !important;
+                    white-space: nowrap !important;
+                    transition: background 0.15s ease, color 0.15s ease !important;
                 }
                 .grabber-row-add-btn:hover {
                     background: #0b57d0 !important;
@@ -1753,32 +1996,96 @@
             `;
             document.head.appendChild(style);
         },
+        findParentLessonVm(node) {
+            let cur = node;
+            while (cur && cur !== document.body) {
+                const vm = cur.__vue__;
+                if (vm) {
+                    if (vm.scheduleGroupMap && typeof vm.scheduleGroupMap === 'object') return vm;
+                    if (vm.$parent && vm.$parent.scheduleGroupMap && typeof vm.$parent.scheduleGroupMap === 'object') {
+                        return vm.$parent;
+                    }
+                }
+                cur = cur.parentElement;
+            }
+            return document.querySelector('#pane-allLesson #suitable-lessons > div')?.__vue__ || null;
+        },
         readLessonFromRow(tr) {
             const candidate = tr?.__vue__?.row
                 || tr?.querySelector('.course-name')?.parentElement?.__vue__?.data
                 || null;
-            // Ensure it is an actual lesson (has scheduleGroups or lesson code/teachers), not a collapsible course group header in 培养方案
+            // 确保是具体教学班对象（含 scheduleGroups / teachers / lessonKind），排除培养方案或重修主表的课程组行
             if (!candidate || typeof candidate !== 'object') return null;
             if (!Array.isArray(candidate.scheduleGroups) && !Array.isArray(candidate.teachers) && !candidate.lessonKind) {
                 return null;
             }
             return candidate;
         },
-        readCurrentTableLessons() {
-            const activePane = document.querySelector('.el-tab-pane:not([style*="display: none"])') || document;
-            const rows = Array.from(activePane.querySelectorAll('.el-table__body tbody tr.el-table__row'));
-            const fromRows = rows.map(tr => this.readLessonFromRow(tr)).filter(Boolean);
-            if (fromRows.length > 0) return fromRows;
+        buildDetailWithVmContext(lesson, lessonVm) {
+            const detail = normalizeLessonDetails(lesson);
+            const groupMap = lessonVm?.scheduleGroupMap || {};
+            if (groupMap[detail.lessonAssoc]) {
+                detail.scheduleGroupAssoc = groupMap[detail.lessonAssoc];
+            }
+            // 提取重修或培养方案替代选课抽屉中的替代关联参数（对齐线上 getSubstituteData）
+            const vmType = lessonVm?.type || '';
+            const vmData = lessonVm?.data || {};
+            if (
+                vmType === 'failed-course' ||
+                (vmType === 'major-plan' && vmData.courseSubstitutePoolAssoc && vmData.substitutedCourseAssoc)
+            ) {
+                if (vmData.courseSubstitutePoolAssoc) {
+                    detail.courseSubstitutePoolAssoc = vmData.courseSubstitutePoolAssoc;
+                }
+                if (vmData.substitutedCourseAssoc) {
+                    detail.substitutedCourseAssoc = vmData.substitutedCourseAssoc;
+                }
+            }
+            if (STATE.enableVirtualWallet && (detail.virtualCost === null || detail.virtualCost === undefined)) {
+                detail.virtualCost = 0;
+            }
+            return detail;
+        },
+        readCurrentTableLessonItems() {
+            const isVisible = (el) => Boolean(el && el.getClientRects().length > 0 && window.getComputedStyle(el).display !== 'none');
+            // 1. 优先读取当前打开的抽屉（培养方案选课抽屉 / 重修抽屉 / 课表节次抽屉）
+            const openDrawers = Array.from(document.querySelectorAll('.el-drawer__wrapper')).filter(isVisible);
+            for (let i = openDrawers.length - 1; i >= 0; i -= 1) {
+                const drawer = openDrawers[i];
+                const rows = Array.from(drawer.querySelectorAll('.el-table__body tbody tr.el-table__row'));
+                const items = rows
+                    .map((tr) => {
+                        const lesson = this.readLessonFromRow(tr);
+                        return lesson ? this.buildDetailWithVmContext(lesson, this.findParentLessonVm(tr)) : null;
+                    })
+                    .filter(Boolean);
+                if (items.length > 0) return items;
+            }
 
-            const tableVm = document.querySelector('#pane-allLesson .lesson-table-wrap .el-table')?.__vue__;
+            // 2. 其次读取当前可见标签页（公选课 / 跨专业 / 全部课程）内的教学班表格
+            const activePane = Array.from(document.querySelectorAll('.el-tab-pane')).find(isVisible);
+            if (activePane) {
+                const rows = Array.from(activePane.querySelectorAll('.el-table__body tbody tr.el-table__row'));
+                const items = rows
+                    .map((tr) => {
+                        const lesson = this.readLessonFromRow(tr);
+                        return lesson ? this.buildDetailWithVmContext(lesson, this.findParentLessonVm(tr)) : null;
+                    })
+                    .filter(Boolean);
+                if (items.length > 0) return items;
+            }
+
+            // 3. 兜底读取可见 .lesson-table-wrap 的底层 Vue 表格数据
+            const visibleTableWrap = Array.from(document.querySelectorAll('.lesson-table-wrap')).find(isVisible);
+            const tableEl = visibleTableWrap?.querySelector('.el-table');
+            const tableVm = tableEl?.__vue__;
             if (Array.isArray(tableVm?.data) && tableVm.data.length > 0) {
-                return tableVm.data;
+                const lessonVm = this.findParentLessonVm(tableEl);
+                return tableVm.data
+                    .filter((item) => item && typeof item === 'object' && normalizeLessonAssoc(item.id))
+                    .map((item) => this.buildDetailWithVmContext(item, lessonVm));
             }
             return [];
-        },
-        readSelectedGroupMap() {
-            const lessonVm = document.querySelector('#pane-allLesson #suitable-lessons > div')?.__vue__;
-            return lessonVm?.scheduleGroupMap || {};
         },
         decorateRows() {
             this.injectStyle();
@@ -1791,10 +2098,17 @@
 
                 const firstCell = tr.querySelector('td .cell') || tr.querySelector('td');
                 if (!firstCell) return;
-                // Only add "+助手" next to selectable rows (has a button in first column, not already selected drop-only if desired)
-                if (!firstCell.querySelector('button.el-button')) return;
 
+                // 仅在未选状态的操作按钮（.course-select：选课/重修/替代选课/替代重修）旁挂载，排除已选课的退课按钮（.drop-course）
+                const selectBtn = firstCell.querySelector('button.el-button.course-select');
                 let btn = firstCell.querySelector('.grabber-row-add-btn');
+                if (!selectBtn) {
+                    if (btn) btn.remove();
+                    firstCell.classList.remove('grabber-op-cell');
+                    return;
+                }
+
+                firstCell.classList.add('grabber-op-cell');
                 const isAdded = addedSet.has(lessonId);
                 if (!btn) {
                     btn = document.createElement('button');
@@ -1805,11 +2119,8 @@
                         const rowLesson = this.readLessonFromRow(tr);
                         if (!rowLesson) return;
                         AutoContext.syncFromPage();
-                        const detail = normalizeLessonDetails(rowLesson);
-                        const groupMap = this.readSelectedGroupMap();
-                        if (groupMap[detail.lessonAssoc]) {
-                            detail.scheduleGroupAssoc = groupMap[detail.lessonAssoc];
-                        }
+                        const lessonVm = this.findParentLessonVm(tr);
+                        const detail = this.buildDetailWithVmContext(rowLesson, lessonVm);
                         CourseStore.addWithDetails([detail]);
                         ExecutionEngine.refreshSelectedCourses().catch(() => {});
                         this.decorateRows();
@@ -1853,12 +2164,92 @@
         solvedPromptId: 0,
         lastSolvedAt: 0,
         pendingOpenTimer: null,
-        findHostVm() {
-            const candidates = [
+        lastUsedHostVm: null,
+        /**
+         * 广度扫描 Vue 组件树收集所有已挂载 VerifySlide 的存活宿主（支持培养方案 MajorPlan 原地零跳切弹出、AllLesson、抽屉及 DropBtn）
+         */
+        collectMountedHostVms() {
+            const results = [];
+            const seen = new Set();
+            const addCandidate = (vm) => {
+                if (!vm || seen.has(vm) || vm._isDestroyed) return;
+                if (vm.$refs?.verifySlide && 'imgSliderVisible' in vm && vm.$el?.isConnected !== false) {
+                    seen.add(vm);
+                    results.push(vm);
+                }
+            };
+
+            const rootVm = AutoContext.getAppVm();
+            if (rootVm) {
+                const queue = [rootVm];
+                let visited = 0;
+                while (queue.length > 0 && visited < 600) {
+                    const cur = queue.shift();
+                    visited += 1;
+                    addCandidate(cur);
+                    if (Array.isArray(cur?.$children)) {
+                        for (const child of cur.$children) {
+                            queue.push(child);
+                        }
+                    }
+                }
+            }
+
+            // DOM 选择器兜底
+            [
+                document.querySelector('#programs')?.__vue__,
                 document.querySelector('#pane-allLesson #suitable-lessons > div')?.__vue__,
                 ...Array.from(document.querySelectorAll('.verify-slider-wrapper')).map(el => el.__vue__?.$parent || el.parentElement?.__vue__),
-            ].filter(Boolean);
-            return candidates.find(vm => vm?.$refs?.verifySlide && 'imgSliderVisible' in vm) || null;
+            ].forEach(addCandidate);
+
+            // 优先使用当前在视口内可见的主业务组件（MajorPlan / AllLesson），实现零切页原地弹窗
+            const scoreVm = (vm) => {
+                const visible = Boolean(vm.$el?.getClientRects?.().length > 0);
+                const name = vm.$options?.name || '';
+                const isPrimary = name === 'AllLesson' || name === 'MajorPlan';
+                return (visible ? 10 : 0) + (isPrimary ? 5 : 0);
+            };
+            results.sort((a, b) => scoreVm(b) - scoreVm(a));
+            return results;
+        },
+        findHostVm() {
+            return this.collectMountedHostVms()[0] || null;
+        },
+        /**
+         * 当用户处于「课表选课」(courseTable) 视图且无已挂载 VerifySlide 子实例时，自动切回列表视图以挂载原生滑块宿主
+         */
+        switchToListViewIfNeeded() {
+            const rootVm = AutoContext.getAppVm();
+            if (rootVm) {
+                const queue = [rootVm];
+                let visited = 0;
+                while (queue.length > 0 && visited < 200) {
+                    const cur = queue.shift();
+                    visited += 1;
+                    if (cur && !cur._isDestroyed && typeof cur.handleShowWay === 'function' && 'isListSelect' in cur) {
+                        if (!cur.isListSelect) {
+                            cur.handleShowWay('list');
+                            return true;
+                        }
+                        break;
+                    }
+                    if (Array.isArray(cur?.$children)) {
+                        queue.push(...cur.$children);
+                    }
+                }
+            }
+            const listBtn = Array.from(document.querySelectorAll('.course-select-button button.el-button'))
+                .find(b => ['列表选课', 'List course enrollment'].includes(b.textContent.trim()));
+            if (listBtn) {
+                listBtn.click();
+                return true;
+            }
+            const allLessonTab = document.querySelector('#tab-allLesson');
+            if (allLessonTab) {
+                allLessonTab.click();
+                return true;
+            }
+            return false;
         },
         ensureListeners(hostVm) {
             if (hostVm && !this.hookedHostVms.has(hostVm) && typeof hostVm.handleMouseUpResult === 'function') {
@@ -1905,7 +2296,7 @@
                 clearTimeout(this.pendingOpenTimer);
                 this.pendingOpenTimer = null;
             }
-            // Wait out VerifySlide's built-in 1000ms post-mouseup reset timer so the 2nd slider won't snap back mid-drag!
+            // 等待 VerifySlide 内置的 1000ms 松手复位定时器走完，避免连续第 2 道滑块拖动中途跳回起点
             const elapsed = Date.now() - this.lastSolvedAt;
             const waitMs = this.lastSolvedAt > 0 && elapsed < 1080 ? 1080 - elapsed : 0;
 
@@ -1914,12 +2305,11 @@
                 if (!STATE.isGrabbing || !STATE.waitingManualCaptcha) return;
                 let hostVm = this.findHostVm();
                 if (!hostVm) {
-                    const allLessonTab = document.querySelector('#tab-allLesson');
-                    if (allLessonTab) allLessonTab.click();
+                    this.switchToListViewIfNeeded();
                     setTimeout(() => {
                         const retryVm = this.findHostVm();
                         if (retryVm) this._triggerModalOnVm(retryVm);
-                    }, 150);
+                    }, 180);
                     return;
                 }
                 this._triggerModalOnVm(hostVm);
@@ -1932,6 +2322,7 @@
             }
         },
         _triggerModalOnVm(hostVm) {
+            this.lastUsedHostVm = hostVm;
             this.ensureListeners(hostVm);
             const slideVm = hostVm.$refs.verifySlide;
             this.resetSliderDomPosition(slideVm);
@@ -1942,12 +2333,12 @@
             if (!STATE.isGrabbing) return;
             const promptId = this.activePromptId || STATE.lastCaptchaPromptId;
             if (!promptId || this.solvedPromptId === promptId) {
-                return; // Deduplicate XHR load + Vue $emit so we never double-consume next course's prompt!
+                return; // 对 XHR 响应与 Vue 事件去重，严防重复消费下一门课的验证请求
             }
             this.solvedPromptId = promptId;
             this.lastSolvedAt = Date.now();
             STATE.waitingManualCaptcha = false;
-            const hostVm = this.findHostVm();
+            const hostVm = this.lastUsedHostVm || this.findHostVm();
             if (hostVm && hostVm.$refs?.verifySlide?.modalType === 'grabberManual') {
                 hostVm.imgSliderVisible = false;
             }
@@ -1960,18 +2351,51 @@
 
     // --- 捕获请求处理 ---
     const CapturedRequests = {
-        manualSelect(payload, headers) {
-            const dto = payload?.requestMiddleDtos?.[0];
+        manualSelect(payload, headers, isAddRequest = false) {
+            const dtos = Array.isArray(payload?.requestMiddleDtos) ? payload.requestMiddleDtos : [];
+            const dto = dtos[0];
             const lessonAssoc = normalizeLessonAssoc(dto?.lessonAssoc);
             if (lessonAssoc === null) return;
             SessionStore.capture(payload.studentAssoc, payload.courseSelectTurnAssoc, headers);
             CourseStore.add([lessonAssoc]);
-            if (dto?.scheduleGroupAssoc || payload?.coursePackAssoc != null) {
-                CourseStore.updateDetails([{
-                    lessonAssoc,
-                    ...(dto?.scheduleGroupAssoc ? { scheduleGroupAssoc: dto.scheduleGroupAssoc } : {}),
-                    ...(payload?.coursePackAssoc != null ? { coursePackAssoc: payload.coursePackAssoc } : {}),
-                }]);
+
+            const patch = { lessonAssoc };
+            if (dto?.scheduleGroupAssoc) patch.scheduleGroupAssoc = dto.scheduleGroupAssoc;
+            if (payload?.coursePackAssoc != null) patch.coursePackAssoc = payload.coursePackAssoc;
+            if (dto?.substitutedCourseAssoc != null) patch.substitutedCourseAssoc = dto.substitutedCourseAssoc;
+            if (dto?.courseSubstitutePoolAssoc != null) patch.courseSubstitutePoolAssoc = dto.courseSubstitutePoolAssoc;
+            if (isAddRequest && dto?.virtualCost !== undefined && dto?.virtualCost !== null && String(dto.virtualCost).trim() !== '') {
+                const parsedCost = Number(dto.virtualCost);
+                if (Number.isFinite(parsedCost) && parsedCost >= 0) {
+                    patch.virtualCost = Math.trunc(parsedCost);
+                }
+            } else if (STATE.enableVirtualWallet) {
+                const existing = STATE.courses.find(c => c.lessonAssoc === lessonAssoc);
+                if (existing && (existing.virtualCost === null || existing.virtualCost === undefined)) {
+                    patch.virtualCost = 0;
+                }
+            }
+            if (dtos.length > 1) {
+                patch.packDtos = dtos
+                    .map((entry) => {
+                        const entryId = normalizeLessonAssoc(entry?.lessonAssoc);
+                        if (entryId === null) return null;
+                        const normalizedEntry = { lessonAssoc: entryId };
+                        if (entry.scheduleGroupAssoc) normalizedEntry.scheduleGroupAssoc = entry.scheduleGroupAssoc;
+                        if (entry.substitutedCourseAssoc != null) normalizedEntry.substitutedCourseAssoc = entry.substitutedCourseAssoc;
+                        if (entry.courseSubstitutePoolAssoc != null) normalizedEntry.courseSubstitutePoolAssoc = entry.courseSubstitutePoolAssoc;
+                        if (isAddRequest && entry.virtualCost !== undefined && entry.virtualCost !== null && String(entry.virtualCost).trim() !== '') {
+                            const entryCost = Number(entry.virtualCost);
+                            if (Number.isFinite(entryCost) && entryCost >= 0) {
+                                normalizedEntry.virtualCost = Math.trunc(entryCost);
+                            }
+                        }
+                        return normalizedEntry;
+                    })
+                    .filter(Boolean);
+            }
+            if (Object.keys(patch).length > 1) {
+                CourseStore.updateDetails([patch]);
             }
             ExecutionEngine.refreshMissingCourseDetails();
             UI.render();
@@ -2008,10 +2432,11 @@
             const requests = new WeakMap();
             const wrappers = {
                 open(method, url) {
-                    const rewrittenUrl = typeof url === 'string' ? CdnBooster.rewriteUrl(url) : url;
-                    arguments[1] = rewrittenUrl;
+                    const useProxy = typeof url === 'string' && url.includes(CDN_HOST) && CdnBooster.shouldProxyRuntimeRequests();
+                    const finalUrl = useProxy ? CdnBooster.rewriteUrl(url) : url;
+                    arguments[1] = finalUrl;
                     const result = originals.open.apply(this, arguments);
-                    requests.set(this, {url: rewrittenUrl, headers: {}});
+                    requests.set(this, {url: finalUrl, origUrl: url, headers: {}});
                     return result;
                 },
                 setRequestHeader(name, value) {
@@ -2026,10 +2451,18 @@
                 send(body) {
                     const request = requests.get(this);
                     if (request) {
+                        if (typeof request.origUrl === 'string' && request.origUrl.includes(CDN_HOST)) {
+                            this.addEventListener('error', () => {
+                                CdnBooster.cdnDegraded = true;
+                                CdnBooster.probeLocalServer();
+                            }, { once: true });
+                        }
                         try {
                             const url = new URL(request.url, window.location.origin);
-                            if (url.pathname.includes('/api/v1/student/course-select/add-predicate') || url.pathname.includes('/api/v1/student/course-select/add-request')) {
-                                CapturedRequests.manualSelect(JSON.parse(body), request.headers);
+                            const isAddPredicate = url.pathname.includes('/api/v1/student/course-select/add-predicate');
+                            const isAddRequest = url.pathname.includes('/api/v1/student/course-select/add-request');
+                            if (isAddPredicate || isAddRequest) {
+                                CapturedRequests.manualSelect(JSON.parse(body), request.headers, isAddRequest);
                             } else if (url.pathname.includes('/api/v1/student/course-select/std-count')) {
                                 const ids = url.searchParams.get('lessonIds');
                                 if (ids) CapturedRequests.importLessons(ids.split(','));
@@ -2079,13 +2512,39 @@
             }
         },
         isCourseInfoIncomplete(course) {
-            return !course.courseName || !Array.isArray(course.teacherNames) || course.teacherNames.length === 0;
+            if (!course.courseName) return true;
+            if (!course.lessonCode && course.courseName === `Lesson ${course.lessonAssoc}`) return true;
+            return false;
         },
         async refreshMissingCourseDetails() {
             const ids = STATE.courses.filter(course => this.isCourseInfoIncomplete(course)).map(course => course.lessonAssoc);
+            if (ids.length === 0) return;
+            // 先尝试用原网页本地缓存的 simplestLessons 静态课表秒级补全基础信息
+            const simplestMap = AutoContext.readSimplestLessonsMap();
+            if (simplestMap.size > 0) {
+                const quickFallback = ids
+                    .map((id) => {
+                        const s = simplestMap.get(id);
+                        if (!s) return null;
+                        return {
+                            lessonAssoc: id,
+                            lessonCode: s.lessonCode || s.code || null,
+                            courseCode: s.courseCode || null,
+                            courseName: s.courseName || s.lessonName || `Lesson ${id}`,
+                        };
+                    })
+                    .filter(Boolean);
+                if (quickFallback.length > 0) {
+                    CourseStore.updateDetails(quickFallback);
+                }
+            }
             try {
                 await this.syncCourseDetails(ids);
             } catch (error) {
+                if (error?.status === 401 || error?.status === 403) {
+                    STATE.sessionExpired = true;
+                    UI.render();
+                }
                 console.warn('[选课助手] 课程详情同步失败:', error.message || error);
             }
         },
@@ -2093,14 +2552,17 @@
             const normalizedIds = [...new Set((lessonAssocs || []).map(normalizeLessonAssoc).filter(id => id !== null))];
             if (normalizedIds.length === 0) return [];
             if (!STATE.studentId || !STATE.turnId || Object.keys(STATE.headers).length === 0) return [];
+            const turnOpts = AutoContext.readTurnOptions();
             const payload = {
                 turnId: Number(STATE.turnId),
                 studentId: Number(STATE.studentId),
+                ...(turnOpts?.semester?.id ? { semesterId: turnOpts.semester.id } : {}),
                 pageNo: 1,
                 pageSize: Math.max(20, normalizedIds.length),
                 courseNameOrCode: '', lessonNameOrCode: '', teacherNameOrCode: '', week: '', grade: '',
                 departmentId: '', majorId: '', adminclassId: '', campusId: '', openDepartmentId: '',
-                courseTypeId: '', coursePropertyId: '', canSelect: true, _canSelect: '可选',
+                // 按指定 ids 查询详情时不加 canSelect 限制，避免不可选/已选/跨方案课程被后端过滤为空
+                courseTypeId: '', coursePropertyId: '', canSelect: null, _canSelect: '',
                 creditGte: null, creditLte: null, hasCount: null, ids: normalizedIds,
                 substitutedCourseId: null, courseSubstitutePoolId: null, sortField: 'lesson', sortType: 'ASC',
             };
@@ -2133,6 +2595,7 @@
             if (parsed?.result !== 0 || !Array.isArray(parsed?.data)) {
                 throw new Error(parsed?.message || '已选课程响应格式无效');
             }
+            STATE.sessionExpired = false;
             return parsed.data.map(lesson => ({
                 ...normalizeLessonDetails(lesson),
                 status: 'selected',
@@ -2141,10 +2604,19 @@
         },
         async refreshSelectedCourses() {
             const headers = STATE.headers;
-            const selectedCourses = await this.fetchSelectedCourses();
-            if (STATE.headers !== headers) throw new Error('会话已变更，忽略旧课表');
-            CourseStore.setSelected(selectedCourses);
-            return selectedCourses;
+            try {
+                const selectedCourses = await this.fetchSelectedCourses();
+                if (STATE.headers !== headers) throw new Error('会话已变更，忽略旧课表');
+                CourseStore.setSelected(selectedCourses);
+                TableEnhancer.decorateRows();
+                return selectedCourses;
+            } catch (error) {
+                if (error?.status === 401 || error?.status === 403) {
+                    STATE.sessionExpired = true;
+                    UI.render();
+                }
+                throw error;
+            }
         },
         async syncSelectedCourses(generation = this.pollGeneration) {
             if (!STATE.isGrabbing || this.isSelectedCoursesSyncing) return;
@@ -2190,6 +2662,9 @@
                 }
 
                 if (!isCurrent()) return;
+                if (confirmedSelectedIds.size > 0) {
+                    AutoContext.markNativeSelectedCacheDirty();
+                }
                 CourseStore.replace(STATE.courses.map(course => {
                     if (!confirmedSelectedIds.has(course.lessonAssoc)) return course;
                     return {...course, ...selectedById.get(course.lessonAssoc)};
@@ -2212,6 +2687,7 @@
             if (byId.size === 0) return;
 
             let changed = false;
+            let newlySucceeded = false;
             const courses = STATE.courses.map((course) => {
                 const serverCourse = byId.get(course.lessonAssoc);
                 if (!serverCourse) return course;
@@ -2224,12 +2700,18 @@
                         : serverCourse.status === 'paused' ? 'paused' : 'pending',
                     removeAfterStop: Boolean(serverCourse.markedForRemoval),
                 };
+                if (nextCourse.status === 'success' && course.status !== 'success') {
+                    newlySucceeded = true;
+                }
                 if (nextCourse.status !== course.status || nextCourse.removeAfterStop !== course.removeAfterStop) {
                     changed = true;
                 }
                 return nextCourse;
             });
 
+            if (newlySucceeded) {
+                AutoContext.markNativeSelectedCacheDirty();
+            }
             if (changed) CourseStore.replace(courses);
         },
         handleServerError(status) {
@@ -2241,6 +2723,9 @@
             const at = serverError.at ? `\n时间: ${serverError.at}` : '';
             const noticeKey = `${code}|${message}|${serverError.at || ''}`;
 
+            if (code === 'AUTH_EXPIRED') {
+                STATE.sessionExpired = true;
+            }
             if (STATE.serverErrorNoticeKey !== noticeKey) {
                 alert(`本地服务发生严重错误，抢课已终止 \n[${code}] ${message}${at}`);
                 STATE.serverErrorNoticeKey = noticeKey;
@@ -2305,6 +2790,7 @@
                 cookie: document.cookie,
                 courses,
                 concurrency: Number(STATE.concurrency),
+                enableVirtualWallet: Boolean(STATE.enableVirtualWallet),
                 skipCaptcha: Boolean(STATE.skipCaptcha),
             };
 
@@ -2314,6 +2800,7 @@
             ManualCaptchaBridge.activePromptId = 0;
             ManualCaptchaBridge.solvedPromptId = 0;
             await requestApi('/start', 'POST', payload);
+            CdnBooster.markLocalServerHealthy(true);
             STATE.isGrabbing = true;
             this.startPolling();
             UI.render();
@@ -2335,16 +2822,21 @@
                 ((stopResult?.removedCourses || []).map(id => normalizeLessonAssoc(id)).filter(id => id !== null))
             ).map(Number);
             const removedSet = new Set([...STATE.courses.filter(course => course.removeAfterStop).map(course => course.lessonAssoc), ...removedCourses]);
+            if (removedSet.size > 0) {
+                AutoContext.markNativeSelectedCacheDirty();
+            }
             this.stopPolling();
             CourseStore.replace(STATE.courses.filter(course => !removedSet.has(course.lessonAssoc)).map(course => ({
                 ...course,
                 status: isCourseSuccessful(course) ? course.status : 'pending',
                 removeAfterStop: false,
             })));
+            TableEnhancer.decorateRows();
         },
         async pollGrabStatus(generation = this.pollGeneration) {
             const revision = this.serverStatusRevision;
             const status = await requestApi('/status', 'GET');
+            CdnBooster.markLocalServerHealthy(true);
             if (generation !== this.pollGeneration || revision !== this.serverStatusRevision) return;
             this.syncCoursesFromServer(status?.courses);
             if (this.handleServerError(status)) {
@@ -2377,6 +2869,7 @@
                 try {
                     await this[method](generation);
                 } catch (error) {
+                    if (method === 'pollGrabStatus') CdnBooster.markLocalServerHealthy(false);
                     if (generation === this.pollGeneration) console.warn(`[选课助手] ${label}:`, error.message || error);
                 } finally {
                     if (generation === this.pollGeneration && STATE.isGrabbing) {
@@ -2425,6 +2918,7 @@
             showFirstRunNotice();
             const revision = ExecutionEngine.serverStatusRevision;
             requestApi('/status', 'GET').then((status) => {
+                CdnBooster.markLocalServerHealthy(true);
                 if (revision !== ExecutionEngine.serverStatusRevision) return;
                 STATE.isGrabbing = Boolean(status?.running);
                 STATE.rps = Number(status?.rps || 0);
@@ -2439,6 +2933,7 @@
                 }
                 UI.render();
             }).catch(error => {
+                CdnBooster.markLocalServerHealthy(false);
                 console.warn('[选课助手] 无法连接本地服务:', error.message || error);
             });
         };

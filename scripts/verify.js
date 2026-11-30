@@ -34,6 +34,19 @@ async function main() {
     userScriptText.includes('@updateURL    https://raw.githubusercontent.com/Alton-90/fudan-xk-automation-research/main/userscript/course-grabber.user.js'),
     'userscript @updateURL must point to repository main branch',
   );
+  const feMaxCoursesMatch = userScriptText.match(/const\s+MAX_COURSES\s*=\s*(\d+)/);
+  assert(
+    feMaxCoursesMatch && Number(feMaxCoursesMatch[1]) === MAX_COURSES,
+    'Frontend MAX_COURSES must strictly match backend MAX_COURSES',
+  );
+  assert(
+    userScriptText.includes('canSelect: null') && !userScriptText.includes("canSelect: true, _canSelect: '可选'"),
+    'queryLessonDetails must use canSelect: null so non-selectable/selected lessons still resolve details',
+  );
+  assert(
+    userScriptText.includes('collectMountedHostVms') && userScriptText.includes('switchToListViewIfNeeded'),
+    'ManualCaptchaBridge must scan mounted Vue component tree and fallback from courseTable view',
+  );
 
   // 2. Security & Anti-Abuse Guardrails Check on Server
   const app = buildServer({
@@ -56,7 +69,7 @@ async function main() {
   });
   assert.strictEqual(goodOriginRes.statusCode, 200, 'Should allow xk.fudan.edu.cn origin');
   const statusJson = goodOriginRes.json();
-  assert.strictEqual(statusJson.scriptVersion, '0.6.1');
+  assert.strictEqual(statusJson.scriptVersion, '0.7.0');
   assert.strictEqual(statusJson.limits.maxConcurrency, MAX_CONCURRENCY);
   assert.strictEqual(statusJson.limits.maxCourses, MAX_COURSES);
   assert.strictEqual(statusJson.limits.maxGlobalRps, MAX_GLOBAL_RPS);
@@ -189,6 +202,122 @@ async function main() {
 
   await scheduler.stop();
   mockXk.close();
+
+  // 4. Protocol Alignment Test: ATTEND conflict block, DROP_NOT_IN_RANGE pass, substitute/virtualCost/packDtos forwarding
+  let conflictAddCalls = 0;
+  const capturedPredPayloads = new Map();
+  const capturedAddPayloads = new Map();
+  const selectedAdv = [];
+
+  const mockAdvXk = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/api/v1/student/course-select/add-predicate') {
+        const p = JSON.parse(body);
+        const primaryId = p.requestMiddleDtos[0].lessonAssoc;
+        capturedPredPayloads.set(primaryId, p);
+        return res.end(JSON.stringify({ result: 0, data: `pred_${primaryId}` }));
+      }
+      if (req.url.startsWith('/api/v1/student/course-select/predicate-response/')) {
+        const id = Number(req.url.split('pred_')[1]);
+        if (id === 2001) {
+          // ATTEND = time conflict requiring exemption, must NOT proceed to add-request!
+          return res.end(
+            JSON.stringify({
+              result: 0,
+              data: { success: true, result: { '2001': { textZh: 'ATTEND', text: 'ATTEND' } } },
+            }),
+          );
+        }
+        if (id === 2002) {
+          // DROP_NOT_IN_RANGE = select-only period warning, MUST proceed to add-request!
+          return res.end(
+            JSON.stringify({
+              result: 0,
+              data: { success: true, result: { '2002': { textZh: 'DROP_NOT_IN_RANGE' } } },
+            }),
+          );
+        }
+        return res.end(JSON.stringify({ result: 0, data: { success: true, result: {} } }));
+      }
+      if (req.url === '/api/v1/student/course-select/add-request') {
+        const p = JSON.parse(body);
+        const primaryId = p.requestMiddleDtos[0].lessonAssoc;
+        if (primaryId === 2001) conflictAddCalls += 1;
+        capturedAddPayloads.set(primaryId, p);
+        return res.end(JSON.stringify({ result: 0, data: `add_${primaryId}` }));
+      }
+      if (req.url.startsWith('/api/v1/student/course-select/add-drop-response/')) {
+        const id = Number(req.url.split('add_')[1]);
+        selectedAdv.push(id);
+        return res.end(JSON.stringify({ result: 0, data: { success: true } }));
+      }
+    });
+  });
+
+  await new Promise((r) => mockAdvXk.listen(0, '127.0.0.1', r));
+  const advPort = mockAdvXk.address().port;
+  const advScheduler = new Scheduler({
+    baseUrl: `http://127.0.0.1:${advPort}`,
+    logger: silentLogger,
+    politeDelayMs: 25,
+    minGlobalIntervalMs: 5,
+  });
+
+  await advScheduler.start({
+    studentId: '464291',
+    turnId: '841',
+    cookie: 'cs-course-select-student-token=testtoken2',
+    concurrency: 1,
+    enableVirtualWallet: true,
+    courses: [
+      { lessonAssoc: 2001 }, // Time conflict (ATTEND)
+      {
+        lessonAssoc: 2002,
+        scheduleGroupAssoc: 88,
+        substitutedCourseAssoc: 501,
+        courseSubstitutePoolAssoc: 601,
+        virtualCost: 35,
+      },
+      {
+        lessonAssoc: 2003,
+        coursePackAssoc: 77,
+        packDtos: [
+          { lessonAssoc: 2003, scheduleGroupAssoc: 91 },
+          { lessonAssoc: 2004, virtualCost: 15 },
+        ],
+      },
+    ],
+  });
+
+  for (let i = 0; i < 40 && selectedAdv.length < 2; i += 1) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  await advScheduler.stop();
+  mockAdvXk.close();
+
+  assert.strictEqual(conflictAddCalls, 0, 'ATTEND time-conflict course must never trigger add-request or captcha');
+  assert.deepStrictEqual(selectedAdv.sort((a, b) => a - b), [2002, 2003]);
+
+  // Verify predicate always sends virtualCost: 0 while add-request sends configured virtualCost & substitute fields
+  const pred2002 = capturedPredPayloads.get(2002);
+  const add2002 = capturedAddPayloads.get(2002);
+  assert.strictEqual(pred2002.requestMiddleDtos[0].virtualCost, 0);
+  assert.strictEqual(add2002.requestMiddleDtos[0].virtualCost, 35);
+  assert.strictEqual(add2002.requestMiddleDtos[0].scheduleGroupAssoc, 88);
+  assert.strictEqual(add2002.requestMiddleDtos[0].substitutedCourseAssoc, 501);
+  assert.strictEqual(add2002.requestMiddleDtos[0].courseSubstitutePoolAssoc, 601);
+
+  // Verify packaged course forwards multi-lesson packDtos and default wallet cost 0 when unspecified
+  const add2003 = capturedAddPayloads.get(2003);
+  assert.strictEqual(add2003.coursePackAssoc, 77);
+  assert.strictEqual(add2003.requestMiddleDtos.length, 2);
+  assert.strictEqual(add2003.requestMiddleDtos[0].lessonAssoc, 2003);
+  assert.strictEqual(add2003.requestMiddleDtos[0].virtualCost, 0);
+  assert.strictEqual(add2003.requestMiddleDtos[1].lessonAssoc, 2004);
+  assert.strictEqual(add2003.requestMiddleDtos[1].virtualCost, 15);
 
   console.log('ALL AUDIT & VERIFICATION TESTS PASSED!');
 }
