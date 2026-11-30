@@ -1,0 +1,20 @@
+{
+  "name": "fudan-xk-automation-research",
+  "version": "0.6.0",
+  "description": "Research prototype on browser state synchronization, human-in-the-loop interaction, and rate-limited asynchronous task scheduling.",
+  "license": "AGPL-3.0-only",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node launcher.js",
+    "start:server": "node server/server.js",
+    "sync": "node scripts/sync-userscript.js",
+    "test": "node scripts/verify.js"
+  },
+  "dependencies": {
+    "fastify": "^5.6.2",
+    "undici": "^7.12.0"
+  }
+}
