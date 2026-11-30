@@ -17,7 +17,7 @@ const { Agent, fetch } = require('undici');
 const DEFAULT_BASE_URL = 'https://xk.fudan.edu.cn';
 const DEFAULT_CONCURRENCY = 2;
 const MAX_CONCURRENCY = 3;
-const MAX_COURSES = 8;
+const MAX_COURSES = 15;
 const MAX_GLOBAL_RPS = 15;
 const MIN_GLOBAL_INTERVAL_MS = Math.ceil(1000 / MAX_GLOBAL_RPS);
 const POLITE_RETRY_BASE_MS = 450;
@@ -649,18 +649,24 @@ class Scheduler {
     return false;
   }
 
-  notifyManualCaptchaVerified() {
-    if (!this.state.running || !this._job) {
+  notifyManualCaptchaVerified(promptIdInput) {
+    if (!this.state.running || !this._job || !this._activeCaptchaResolver) {
+      return this.getState();
+    }
+    if (
+      promptIdInput !== undefined &&
+      promptIdInput !== null &&
+      Number(promptIdInput) !== this.state.captchaPromptId
+    ) {
+      // Ignore duplicate notification from an already-consumed slider prompt!
       return this.getState();
     }
     this.state.waitingManualCaptcha = false;
     this.state.captchaLessonAssoc = null;
-    if (this._activeCaptchaResolver) {
-      const { resolve, lessonAssoc } = this._activeCaptchaResolver;
-      this._activeCaptchaResolver = null;
-      this.logger.info({ lessonAssoc }, 'manual captcha verified by user, submitting 1-ticket add-request');
-      resolve(true);
-    }
+    const { resolve, lessonAssoc } = this._activeCaptchaResolver;
+    this._activeCaptchaResolver = null;
+    this.logger.info({ lessonAssoc, promptId: this.state.captchaPromptId }, 'manual captcha verified by user, submitting 1-ticket add-request');
+    resolve(true);
     return this.getState();
   }
 

@@ -56,7 +56,7 @@ async function main() {
   });
   assert.strictEqual(goodOriginRes.statusCode, 200, 'Should allow xk.fudan.edu.cn origin');
   const statusJson = goodOriginRes.json();
-  assert.strictEqual(statusJson.scriptVersion, '0.6.0');
+  assert.strictEqual(statusJson.scriptVersion, '0.6.1');
   assert.strictEqual(statusJson.limits.maxConcurrency, MAX_CONCURRENCY);
   assert.strictEqual(statusJson.limits.maxCourses, MAX_COURSES);
   assert.strictEqual(statusJson.limits.maxGlobalRps, MAX_GLOBAL_RPS);
@@ -161,7 +161,9 @@ async function main() {
   assert.strictEqual(fullCourseAddCalls, 0, 'Full course must never waste captcha tickets');
 
   validTickets = 1;
-  scheduler.notifyManualCaptchaVerified();
+  scheduler.notifyManualCaptchaVerified(st1.captchaPromptId);
+  // Simulate duplicate XHR + Vue event callback with stale promptId -> must NOT consume 2nd course's wait!
+  scheduler.notifyManualCaptchaVerified(st1.captchaPromptId);
 
   for (
     let i = 0;
@@ -172,9 +174,12 @@ async function main() {
   }
   const st2 = scheduler.getState();
   assert.strictEqual(st2.waitingManualCaptcha, true);
+  // Stale promptId sent AFTER st2 is active must ALSO be ignored!
+  scheduler.notifyManualCaptchaVerified(st1.captchaPromptId);
+  assert.strictEqual(scheduler.getState().waitingManualCaptcha, true, 'Stale promptId must never prematurely unlock 2nd slider!');
 
   validTickets = 1;
-  scheduler.notifyManualCaptchaVerified();
+  scheduler.notifyManualCaptchaVerified(st2.captchaPromptId);
 
   for (let i = 0; i < 40 && selected.length < 2; i += 1) {
     await new Promise((r) => setTimeout(r, 30));

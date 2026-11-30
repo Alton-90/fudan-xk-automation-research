@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         复旦选课自动化研究助手 (XK Automation Lab)
 // @namespace    https://github.com/Alton-90/fudan-xk-automation-research
-// @version      0.6.0
+// @version      0.6.1
 // @description  浏览器状态同步与受控并发调度技术研究示例（内置防滥用限频护栏，图形验证由用户本人手动完成）
 // @author       Alton-90, Gemini & Claude (Derived from LinearSakana/fudan-xk-automation under AGPL-3.0)
 // @license      AGPL-3.0-only
@@ -641,9 +641,9 @@
 
     const STORAGE_KEY = 'fudan_course_grabber_state';
     const FIRST_RUN_NOTICE_KEY = 'first_run_notice_m3_v1';
-    const CURRENT_SCRIPT_VERSION = '0.6.0';
+    const CURRENT_SCRIPT_VERSION = '0.6.1';
     const MAX_CONCURRENCY = 3;
-    const MAX_COURSES = 8;
+    const MAX_COURSES = 15;
     const STATE = {
         courses: [], // 课程可处于如下状态： 'pending' | 'paused' | 'success' | 'selected'
         selectedCourses: [],
@@ -1848,6 +1848,11 @@
     // --- 人工图形验证桥接（绝不自动解滑块，仅自动唤起网页原生滑块弹窗并在用户手动划过后通知本地后台） ---
     const ManualCaptchaBridge = {
         hookedSlideVms: new WeakSet(),
+        hookedHostVms: new WeakSet(),
+        activePromptId: 0,
+        solvedPromptId: 0,
+        lastSolvedAt: 0,
+        pendingOpenTimer: null,
         findHostVm() {
             const candidates = [
                 document.querySelector('#pane-allLesson #suitable-lessons > div')?.__vue__,
@@ -1855,45 +1860,99 @@
             ].filter(Boolean);
             return candidates.find(vm => vm?.$refs?.verifySlide && 'imgSliderVisible' in vm) || null;
         },
-        ensureSlideListener(hostVm) {
+        ensureListeners(hostVm) {
+            if (hostVm && !this.hookedHostVms.has(hostVm) && typeof hostVm.handleMouseUpResult === 'function') {
+                this.hookedHostVms.add(hostVm);
+                const origHandler = hostVm.handleMouseUpResult;
+                hostVm.handleMouseUpResult = function (passed, modalType) {
+                    if (modalType === 'grabberManual') {
+                        if (passed) {
+                            this.imgSliderVisible = false;
+                        }
+                        return;
+                    }
+                    return origHandler.apply(this, arguments);
+                };
+            }
             const slideVm = hostVm?.$refs?.verifySlide;
             if (!slideVm || this.hookedSlideVms.has(slideVm)) return;
             this.hookedSlideVms.add(slideVm);
-            slideVm.$on('mouseup-result', (passed) => {
+            slideVm.$on('mouseup-result', (passed, modalType) => {
                 if (passed) {
+                    if (modalType === 'grabberManual' && hostVm) {
+                        hostVm.imgSliderVisible = false;
+                    }
                     this.onUserSolvedCaptcha();
                 }
             });
         },
-        openNativeCaptchaModal() {
-            let hostVm = this.findHostVm();
-            if (!hostVm) {
-                // Switch to 全部课程 tab if verifySlide is mounted lazily inside #pane-allLesson
-                const allLessonTab = document.querySelector('#tab-allLesson');
-                if (allLessonTab) allLessonTab.click();
-                setTimeout(() => {
-                    const retryVm = this.findHostVm();
-                    if (retryVm) this._triggerModalOnVm(retryVm);
-                }, 150);
-                return;
+        resetSliderDomPosition(slideVm) {
+            if (!slideVm?.$refs) return;
+            for (const key of ['sliderBtn', 'puzzleLost', 'puzzleShadow']) {
+                const el = slideVm.$refs[key];
+                if (el && el.style) {
+                    el.style.transition = 'none';
+                    el.style.left = '0px';
+                }
             }
-            this._triggerModalOnVm(hostVm);
+            if (slideVm.$refs.verTips?.classList) {
+                slideVm.$refs.verTips.classList.remove('slider-tips');
+            }
+        },
+        openNativeCaptchaModal(promptId) {
+            this.activePromptId = Number(promptId) || 0;
+            if (this.pendingOpenTimer) {
+                clearTimeout(this.pendingOpenTimer);
+                this.pendingOpenTimer = null;
+            }
+            // Wait out VerifySlide's built-in 1000ms post-mouseup reset timer so the 2nd slider won't snap back mid-drag!
+            const elapsed = Date.now() - this.lastSolvedAt;
+            const waitMs = this.lastSolvedAt > 0 && elapsed < 1080 ? 1080 - elapsed : 0;
+
+            const doOpen = () => {
+                this.pendingOpenTimer = null;
+                if (!STATE.isGrabbing || !STATE.waitingManualCaptcha) return;
+                let hostVm = this.findHostVm();
+                if (!hostVm) {
+                    const allLessonTab = document.querySelector('#tab-allLesson');
+                    if (allLessonTab) allLessonTab.click();
+                    setTimeout(() => {
+                        const retryVm = this.findHostVm();
+                        if (retryVm) this._triggerModalOnVm(retryVm);
+                    }, 150);
+                    return;
+                }
+                this._triggerModalOnVm(hostVm);
+            };
+
+            if (waitMs > 0) {
+                this.pendingOpenTimer = setTimeout(doOpen, waitMs);
+            } else {
+                doOpen();
+            }
         },
         _triggerModalOnVm(hostVm) {
-            this.ensureSlideListener(hostVm);
-            // Clear stale page-side select state so Vue's own handleMouseUpResult won't fire a duplicate add-request and steal our 1-shot ticket!
-            if ('otherSelectCourseData' in hostVm) hostVm.otherSelectCourseData = null;
-            if ('selectCourseData' in hostVm) hostVm.selectCourseData = null;
-            if (!hostVm.imgSliderVisible) {
-                hostVm.imgSliderVisible = true;
-                hostVm.$refs.verifySlide.getImgSwipe('selectCourse');
-            }
+            this.ensureListeners(hostVm);
+            const slideVm = hostVm.$refs.verifySlide;
+            this.resetSliderDomPosition(slideVm);
+            hostVm.imgSliderVisible = true;
+            slideVm.getImgSwipe('grabberManual');
         },
         onUserSolvedCaptcha() {
             if (!STATE.isGrabbing) return;
+            const promptId = this.activePromptId || STATE.lastCaptchaPromptId;
+            if (!promptId || this.solvedPromptId === promptId) {
+                return; // Deduplicate XHR load + Vue $emit so we never double-consume next course's prompt!
+            }
+            this.solvedPromptId = promptId;
+            this.lastSolvedAt = Date.now();
             STATE.waitingManualCaptcha = false;
+            const hostVm = this.findHostVm();
+            if (hostVm && hostVm.$refs?.verifySlide?.modalType === 'grabberManual') {
+                hostVm.imgSliderVisible = false;
+            }
             UI.render();
-            requestApi('/captcha/manual-verified', 'POST', {}).catch((err) => {
+            requestApi('/captcha/manual-verified', 'POST', { promptId }).catch((err) => {
                 console.warn('[选课助手] 通知本地服务验证码已完成失败:', err.message || err);
             });
         },
@@ -2252,6 +2311,8 @@
             STATE.serverErrorNoticeKey = '';
             STATE.waitingManualCaptcha = false;
             STATE.lastCaptchaPromptId = 0;
+            ManualCaptchaBridge.activePromptId = 0;
+            ManualCaptchaBridge.solvedPromptId = 0;
             await requestApi('/start', 'POST', payload);
             STATE.isGrabbing = true;
             this.startPolling();
@@ -2299,7 +2360,7 @@
                 const promptId = Number(status?.captchaPromptId || 0);
                 if (promptId !== STATE.lastCaptchaPromptId) {
                     STATE.lastCaptchaPromptId = promptId;
-                    ManualCaptchaBridge.openNativeCaptchaModal();
+                    ManualCaptchaBridge.openNativeCaptchaModal(promptId);
                 }
             }
             if (STATE.isGrabbing && status?.running === false) {

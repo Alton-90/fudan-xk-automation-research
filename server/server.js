@@ -274,8 +274,9 @@ function buildServer(options = {}) {
     return reply.send({ ok: true, ...state });
   });
 
-  fastify.post('/captcha/manual-verified', async (_request, reply) => {
-    const state = scheduler.notifyManualCaptchaVerified();
+  fastify.post('/captcha/manual-verified', async (request, reply) => {
+    const promptId = request.body?.promptId;
+    const state = scheduler.notifyManualCaptchaVerified(promptId);
     return reply.send({ ok: true, ...state });
   });
 
